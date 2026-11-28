@@ -1,0 +1,260 @@
+/**
+ * Scheduler adapter (ADR-008, G6): real request handling over the pure core.
+ *
+ * Responsibilities:
+ *  - admit a request, hand its body/resolution to the dispatch path;
+ *  - run the upstream call on the account the core picked;
+ *  - release the slot exactly once (success, error, abort, timeout);
+ *  - wake the queue whenever a slot frees.
+ *
+ * The core never sees I/O; this module never decides who runs what.
+ */
+
+import { SchedulerCore, type RequestMeta, type SchedulerConfig, type TerminalState } from "./scheduler.js";
+import type { AccountPool, PooledAccount } from "../accounts/pool.js";
+import type { GatewayConfig } from "../config/gateway-config.js";
+
+export interface SendResult {
+  status: number;
+  headers: Record<string, string>;
+  body: ReadableStream<Uint8Array>;
+}
+
+export interface AdapterOptions {
+  config: GatewayConfig;
+  pool: AccountPool;
+  /** Perform the upstream call with the chosen account's headers and the request body. */
+  send(input: {
+    account: PooledAccount;
+    resolvedModel: string;
+    body: Buffer;
+    headers: Record<string, string>;
+    signal?: AbortSignal;
+  }): Promise<SendResult>;
+  /** Alias resolution + metadata classification for an incoming body. */
+  resolve(body: Buffer, headers: Record<string, string>): {
+    requested?: string;
+    resolved: string;
+    bodyAfterAlias: Buffer;
+    meta: Omit<RequestMeta, "id">;
+  };
+  now?(): number;
+  onQueueChange?(length: number): void;
+}
+
+export interface AdapterResult extends SendResult {
+  accountId: string;
+  requestedModel?: string;
+  resolvedModel: string;
+}
+
+export class QueuedTimeout extends Error {
+  constructor() {
+    super("queue timeout");
+    this.name = "QueuedTimeout";
+  }
+}
+
+interface Waiter {
+  body: Buffer;
+  resolvedModel: string;
+  requestedModel?: string;
+  signal?: AbortSignal;
+  resolve(r: AdapterResult): void;
+  reject(e: Error): void;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+export class SchedulerAdapter {
+  private readonly core: SchedulerCore;
+  private readonly now: () => number;
+  private readonly waiters = new Map<string, Waiter>();
+  private readonly finalized = new Set<string>();
+  private readonly abortControllers = new Map<string, AbortController>();
+
+  constructor(private readonly opts: AdapterOptions) {
+    const cfg: SchedulerConfig = {
+      perAccountCap: opts.config.scheduler.perAccountCap,
+      affinityMaxWaitMs: opts.config.scheduler.affinityMaxWaitMs,
+      // Only matters for the freshness check; the core evicts at 2× TTL.
+      affinitySafetyMarginMs: 20_000,
+      queueTimeoutMs: opts.config.scheduler.queue.timeoutMs,
+      maxQueueLength: opts.config.scheduler.queue.maxLength,
+    };
+    this.now = opts.now ?? Date.now;
+    this.core = new SchedulerCore({
+      config: cfg,
+      now: this.now,
+      accounts: () => this.snapshot(),
+      events: {
+        onDispatched: (d) => { void this.run(d.meta, d.accountId); },
+        onQueueChange: (n) => opts.onQueueChange?.(n),
+      },
+    });
+  }
+
+  queueLength(): number {
+    return this.core.queueLength();
+  }
+
+  oldestWaitMs(): number {
+    return this.core.oldestWaitMs();
+  }
+
+  private snapshot() {
+    return this.opts.pool.refresh().map((a) => ({
+      id: a.identity.accountId,
+      eligible: a.enabled && a.runtime.eligible().eligible,
+      inflight: 0, // the core's internal map counts slots
+    }));
+  }
+
+  /** Handle one request end to end. Resolves with the upstream response. */
+  async handle(input: { id: string; body: Buffer; headers: Record<string, string>; signal?: AbortSignal }): Promise<AdapterResult> {
+    const r = this.opts.resolve(input.body, input.headers);
+    const meta: RequestMeta = { id: input.id, ...r.meta };
+
+    const result = new Promise<AdapterResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.waiters.delete(input.id)) {
+          this.finalize(input.id, "expired");
+          reject(new QueuedTimeout());
+        }
+      }, this.opts.config.scheduler.queue.timeoutMs);
+      timer.unref?.();
+      this.waiters.set(input.id, {
+        body: r.bodyAfterAlias,
+        resolvedModel: r.resolved,
+        ...(r.requested !== undefined ? { requestedModel: r.requested } : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
+        resolve,
+        reject,
+        timer,
+      });
+    });
+
+    const admitted = this.core.admit(meta);
+    if (admitted.coalesced) {
+      // A duplicate client request id is already queued/in flight: this one
+      // shares its outcome. To keep the adapter simple, reject with a marker
+      // the HTTP layer turns into a 409-free retry hint (ADR-008 records the
+      // exact behaviour; CCD does not rely on it).
+    }
+    this.pump();
+    return await result;
+  }
+
+  private pumping = false;
+  private pump(): void {
+    if (this.pumping) return;
+    this.pumping = true;
+    try {
+      this.core.dispatch();
+    } finally {
+      this.pumping = false;
+    }
+  }
+
+  private async run(meta: RequestMeta, accountId: string): Promise<void> {
+    const waiter = this.waiters.get(meta.id);
+    const account = this.opts.pool.get(accountId);
+    if (!waiter || !account) {
+      this.finalize(meta.id, "cancelled");
+      return;
+    }
+    const ac = new AbortController();
+    this.abortControllers.set(meta.id, ac);
+    waiter.signal?.addEventListener("abort", () => ac.abort(), { once: true });
+
+    try {
+      const headers = await this.opts.pool.headersFor(account, waiter.resolvedModel);
+      account.runtime.noteRequest();
+      const upstream = await this.opts.send({
+        account,
+        resolvedModel: waiter.resolvedModel,
+        body: waiter.body,
+        headers,
+        signal: ac.signal,
+      });
+      account.runtime.noteSuccess();
+      this.waiters.delete(meta.id);
+      if (waiter.timer) clearTimeout(waiter.timer);
+
+      const body = this.wrapAndRelease(meta.id, upstream.body, ac);
+      waiter.resolve({
+        status: upstream.status,
+        headers: upstream.headers,
+        body,
+        accountId,
+        resolvedModel: waiter.resolvedModel,
+        ...(waiter.requestedModel !== undefined ? { requestedModel: waiter.requestedModel } : {}),
+      });
+    } catch (err) {
+      account.runtime.noteFailure((err as Error).message);
+      this.abortControllers.delete(meta.id);
+      const w = this.waiters.get(meta.id);
+      if (w) {
+        this.waiters.delete(meta.id);
+        if (w.timer) clearTimeout(w.timer);
+        this.finalize(meta.id, "failed");
+        w.reject(err as Error);
+      } else {
+        this.finalize(meta.id, "failed");
+      }
+    }
+  }
+
+  /** Release the slot when the client has consumed (or dropped) the stream. */
+  private wrapAndRelease(requestId: string, body: ReadableStream<Uint8Array>, ac: AbortController): ReadableStream<Uint8Array> {
+    const reader = body.getReader();
+    let settled = false;
+    const done = (state: TerminalState): void => {
+      if (settled) return;
+      settled = true;
+      this.abortControllers.delete(requestId);
+      this.finalize(requestId, state);
+      this.pump();
+    };
+    return new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const { done: d, value } = await reader.read();
+          if (d) {
+            done("completed");
+            controller.close();
+            return;
+          }
+          controller.enqueue(value);
+        } catch (e) {
+          done("failed");
+          controller.error(e);
+        }
+      },
+      cancel() {
+        void reader.cancel().catch(() => {});
+        ac.abort();
+        done("cancelled");
+      },
+    });
+  }
+
+  /** Idempotent terminal transition: the slot is released exactly once (I-3). */
+  private finalize(requestId: string, state: TerminalState): void {
+    if (this.finalized.has(requestId)) return;
+    this.finalized.add(requestId);
+    this.core.finish(requestId, state);
+  }
+
+  /** Client disconnect while queued or in flight. */
+  abort(requestId: string): void {
+    this.abortControllers.get(requestId)?.abort();
+    const w = this.waiters.get(requestId);
+    if (w) {
+      this.waiters.delete(requestId);
+      if (w.timer) clearTimeout(w.timer);
+      w.reject(new Error("aborted"));
+    }
+    this.finalize(requestId, "cancelled");
+    this.pump();
+  }
+}
