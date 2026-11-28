@@ -41,9 +41,13 @@ describe("server", () => {
   });
 
   it("rejects an out-of-range port", () => {
-    expect(() => parseGatewayConfig({ server: { port: 0 } })).toThrow(GatewayConfigError);
+    expect(() => parseGatewayConfig({ server: { port: -1 } })).toThrow(GatewayConfigError);
     expect(() => parseGatewayConfig({ server: { port: 70000 } })).toThrow(/server\.port/);
     expect(() => parseGatewayConfig({ server: { port: 1.5 } })).toThrow(/server\.port/);
+  });
+
+  it("accepts port 0 as an ephemeral pick", () => {
+    expect(parseGatewayConfig({ server: { port: 0 } }).server.port).toBe(0);
   });
 
   it("rejects a non-string bind entry", () => {

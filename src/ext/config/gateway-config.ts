@@ -148,7 +148,9 @@ export function parseGatewayConfig(raw: unknown): GatewayConfig {
 
   const server = isObject(raw.server) ? raw.server : {};
   const bind = server.bind === undefined ? ["0.0.0.0"] : stringArray(server.bind, "server.bind");
-  const port = positiveInt(server.port, "server.port", 601, 1, 65535);
+  // Port 0 means "pick a free port" — used by tests and by a deliberate ephemeral
+  // deployment; the default is the privileged 601 (A-07).
+  const port = positiveInt(server.port, "server.port", 601, 0, 65535);
   const domain = server.domain === undefined ? undefined : nonEmptyString(server.domain, "server.domain");
   const maxBodyBytes = positiveInt(server.maxBodyBytes, "server.maxBodyBytes", 33_554_432, 1024);
 

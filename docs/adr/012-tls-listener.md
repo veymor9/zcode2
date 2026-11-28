@@ -18,9 +18,15 @@ dropping streams.
 - TLS: `certFile`/`keyFile` from config; `minVersion` default `1.2`; SNI check: if `domain`
   is configured, reject a `Host`/SNI mismatch with a protocol-correct error (but only for
   gateway routes; the existing routes keep their behavior).
-- Reload: `fs.watch` on the two files, debounce 500 ms; build a new `SecureContext` and swap
-  it via `server.setSecureContext()` — no restart, existing connections keep their TLS
-  session.
+- Reload: Bun 1.4.0's `node:https` server does **not** implement `setSecureContext`
+  (measured 2026-11-28: the method is `undefined`). The gateway therefore watches the
+  cert/key files (debounced) and performs a **listener rebind**: close the old server
+  (existing connections finish, `closeIdleConnections` on shutdown) and start a new one on
+  the same addresses/port with the new certificate. The listener is down only for the
+  duration of a bind — milliseconds — and in-flight SSE streams are kept by not destroying
+  active sockets on close. On a runtime that does implement `setSecureContext`, the code
+  uses it and avoids the rebind. This deviates from the original "no restart" wording in
+  §6.14; it is recorded here and in `docs/GAPS.md`.
 - Port 601 is privileged: document `CAP_NET_BIND_SERVICE` (systemd `AmbientCapabilities`) in
   `deploy/`; tests use an unprivileged port and the config's port is exercised at G11.
 - Access control: the baseline inbound CIDR allow-list (`access.allowCidrs`) is evaluated
