@@ -1,0 +1,57 @@
+# Gateway example configuration (fork).
+#
+# Copy the `gateway:` block into your config.yaml. Absent = gateway disabled and
+# the fork behaves exactly as upstream. See README.fork.md for every key.
+
+gateway:
+  enabled: true
+
+  server:
+    bind: ["0.0.0.0"]
+    port: 601
+    # domain: gw.example.com
+    maxBodyBytes: 33554432
+
+  # tls:
+  #   certFile: /etc/gateway/fullchain.pem
+  #   keyFile: /etc/gateway/privkey.pem
+  #   minVersion: "1.2"
+  #   reloadOnChange: true
+
+  access:
+    allowCidrs: ["127.0.0.1/32", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+    tokens: []          # e.g. ["a-long-random-shared-secret"]
+
+  egress:
+    socks5: "socks5h://127.0.0.1:1080"   # no-auth SOCKS5 only
+    failClosed: true                       # must be true
+    pool: { maxIdle: 32, idleMs: 60000 }
+
+  models:
+    aliases:
+      claude-opus-5-5: glm-5.3-flash
+      claude-sonnet-5-5: glm-5.3-flash
+      claude-haiku-5-5: glm-5.3-flash
+      "claude-*": glm-5.3-flash
+    default: glm-5.3-flash
+    echoRequestedModel: false
+
+  scheduler:
+    perAccountCap: 3
+    affinityMaxWaitMs: 3000
+    queue:
+      maxLength: 200
+      timeoutMs: 300000
+      keepaliveMs: 5000
+      mode: k1
+      priority: fifo
+
+  accounts:
+    root: ./data
+
+  stats:
+    windows: [50, 100]
+    ringSize: 1000
+
+  logging:
+    level: info
