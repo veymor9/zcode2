@@ -43,6 +43,17 @@ export class Socks5Error extends Error {
   }
 }
 
+/**
+ * A transport failure (proxy unreachable, tunnel dropped, TLS failure). The
+ * listener maps this to 502 `api_error` per §6.9, never to a 500.
+ */
+export class EgressError extends Error {
+  constructor(message: string, readonly cause?: unknown) {
+    super(message);
+    this.name = "EgressError";
+  }
+}
+
 /** Parse `socks5://host:port` / `socks5h://host:port` into dial options (validation lives in config). */
 export function parseSocks5Url(raw: string): { proxyHost: string; proxyPort: number } {
   const url = new URL(raw);
@@ -64,7 +75,9 @@ export function socks5Connect(opts: Socks5DialOptions): Promise<net.Socket> {
       settled = true;
       cleanup();
       sock.destroy();
-      reject(e);
+      // Transport-level failures are EgressError so callers map them to 502;
+      // protocol rejections keep their Socks5Error type and reply code.
+      reject(e instanceof Socks5Error || e instanceof EgressError ? e : new EgressError(e.message, e));
     };
     const timer = setTimeout(() => fail(new Socks5Error("socks5: timeout")), timeoutMs);
     timer.unref?.();
@@ -80,6 +93,7 @@ export function socks5Connect(opts: Socks5DialOptions): Promise<net.Socket> {
     sock.once("connect", () => {
       sock.write(Buffer.from([0x05, 0x01, 0x00]));
     });
+    sock.once("error", (e: Error) => fail(new EgressError(`socks5: socket error: ${e.message}`, e)));
 
     let stage: "greeting" | "connect" = "greeting";
     let buf = Buffer.alloc(0);

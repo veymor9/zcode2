@@ -16,6 +16,9 @@ here with the reason. Seeds from §10 are folded in as they are walked (G8).
 | G0-3 | Research proxy `192.168.7.7:901-909` unreachable from this host; no LAN NIC, `unshare` denied, no `tcpdump`, SELinux off, port 601 unprivileged. | G4, G9, G11 | **Awaiting PO environment (Q-2, Q-4).** |
 | G0-6 | `src/proxy/ordered-transport.ts` and the captcha solver create sockets outside `fetch`; §6.11's "single dialer" lint test must have an explicit exemption list (the hook points), or these paths must be routed through it. | G4 | Decide in G2 ADR. |
 | G0-7 | Bun is not installed at a persistent path; this session runs it from `$TMPDIR`. Reproducible bootstrap recorded in `docs/RECON.md` §8. | — | **Awaiting PO (Q-3).** |
+| G4-1 | The fork's legacy dial-direct call sites (login, update check, `ordered-transport.ts`, CAPTCHA assets) are not routed through the dialer — they are outside the gateway's traffic but inside the same process. | G4 (documented), G-13 | Recorded as a boundary in ADR-013 and `docs/research/leak-check.md`; routing them is G-13. |
+| G4-2 | `setSecureContext` is absent on Bun 1.4.0's `node:https`, so TLS rotation is a listener rebind rather than an in-place swap. | G3, G-17 | ADR-012 updated; a cert watcher with debounce is the G8/G11 follow-up. |
+| G3-1 | IPv6 CIDR matching is exact-address only (`/128`); broader IPv6 prefixes are not supported. | G3 | Baseline allow-list uses RFC 1918 IPv4 + `::1/128`; broader v6 is a G-01 follow-up. |
 
 ## §10 seeds (walked in G8)
 

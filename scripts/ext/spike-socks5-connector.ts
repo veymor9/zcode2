@@ -15,7 +15,9 @@ import tls from "node:tls";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const DIR = new URL(".", import.meta.url).pathname;
+// Inside a compiled binary import.meta.url points into $bunfs; fixture paths
+// (TLS cert/key) must come from the filesystem. SPIKE_FIXTURES_DIR wins.
+const DIR = process.env.SPIKE_FIXTURES_DIR ?? new URL(".", import.meta.url).pathname;
 
 // ---------- component under test ----------
 
