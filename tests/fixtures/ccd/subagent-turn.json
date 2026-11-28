@@ -1,0 +1,17 @@
+{
+  "description": "Sanitized sub-agent turn: Task-tool style system prompt, same session, narrower tool set, explicit agent header.",
+  "headers": {
+    "anthropic-version": "2023-06-01",
+    "content-type": "application/json",
+    "x-agent-id": "agent-7f3a"
+  },
+  "body": {
+    "model": "claude-opus-5-5",
+    "max_tokens": 16000,
+    "stream": true,
+    "system": [{ "type": "text", "text": "You are a subagent launched by the main agent to explore the codebase. Return a concise report." }],
+    "tools": [{ "name": "Read" }, { "name": "Grep" }],
+    "messages": [{ "role": "user", "content": "find the auth code" }],
+    "metadata": { "user_id": { "device_id": "dev-abc", "session_id": "sess-001" } }
+  }
+}

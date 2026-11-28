@@ -18,6 +18,7 @@ import { SchedulerAdapter } from "../scheduler/adapter.js";
 import type { AccountPool } from "../accounts/pool.js";
 import { StatsRing } from "../stats/ring.js";
 import { buildStatus } from "../stats/status.js";
+import { classify } from "./classify.js";
 
 export interface GatewayApp {
   listener: GatewayListener;
@@ -96,15 +97,20 @@ export async function startGatewayApp(opts: GatewayAppOptions): Promise<GatewayA
             bodyAfterAlias = Buffer.from(JSON.stringify(parsed));
           }
         } catch { /* non-JSON forwarded as-is */ }
-        // Session classification reuses the request's session header when present;
-        // G7 tightens this with body-based inference (RQ-04).
-        const session = headers["x-session-id"] ?? headers["x-request-id"] ?? "";
-        const chainKey = session ? `${session}:main` : undefined;
+        // RQ-04 classification: class + chain key from headers and body.
+        let parsed: Record<string, unknown> = {};
+        try { parsed = JSON.parse(body.toString("utf8")) as Record<string, unknown>; } catch { /* non-JSON */ }
+        const c = classify({ headers, body: parsed });
         return {
           ...(requested !== undefined ? { requested } : {}),
           resolved,
           bodyAfterAlias,
-          meta: { agentKind: "main", ...(chainKey ? { chainKey } : {}), ...(headers["x-request-id"] ? { clientRequestId: headers["x-request-id"] } : {}) },
+          meta: {
+            agentKind: c.agentKind,
+            ...(c.chainKey ? { chainKey: c.chainKey } : {}),
+            ...(c.cacheTtlMs !== undefined ? { cacheTtlMs: c.cacheTtlMs } : {}),
+            ...(headers["x-request-id"] ? { clientRequestId: headers["x-request-id"] } : {}),
+          },
         };
       },
       send: async ({ body, headers, signal }) => {
