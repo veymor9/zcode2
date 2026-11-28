@@ -15,7 +15,7 @@ afterEach(async () => {
   while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
-async function poolApp(opts: { accounts: number; cap: number }) {
+async function poolApp(opts: { accounts: number; cap: number; statusToken?: string }) {
   const root = mkdtempSync(join(tmpdir(), "gw-app-pool-"));
   dirs.push(root);
   const store = new AccountStore({ root, seed: "s" });
@@ -36,7 +36,12 @@ async function poolApp(opts: { accounts: number; cap: number }) {
     models: { default: "glm-5.3-flash", aliases: { "claude-opus-5-5": "glm-5.3-flash" } },
     scheduler: { perAccountCap: opts.cap, queue: { timeoutMs: 5000 } },
   });
-  const app = await startGatewayApp({ config: cfg, pool, upstreamBaseUrl: upstream.url });
+  const app = await startGatewayApp({
+    config: cfg,
+    pool,
+    upstreamBaseUrl: upstream.url,
+    ...(opts.statusToken !== undefined ? { statusToken: opts.statusToken } : {}),
+  });
   live.push(app);
   return { app, upstream, proxy, base: `http://127.0.0.1:${app.listener.port}`, ids };
 }
@@ -89,6 +94,40 @@ describe("gateway app with the account pool (F-07, F-16, F-17)", () => {
       ),
     );
     expect(statuses).toEqual([200, 200, 200]);
-    expect(app.stats().queueLength).toBe(0);
+    expect(app.stats.globalWindows()[0]!.count).toBe(3);
+  });
+});
+
+describe("headless status endpoint (G-02)", () => {
+  it("serves the view-model on loopback with a token, and rejects a missing/wrong token", async () => {
+    const { base } = await poolApp({ accounts: 2, cap: 3, statusToken: "s3cret-token-123456" });
+    const ok = await fetch(`${base}/gateway/status`, { headers: { "x-gateway-token": "s3cret-token-123456" } });
+    expect(ok.status).toBe(200);
+    const body = await ok.json() as { listener: { tls: boolean }; accounts: unknown[]; load: { perAccountCap: number }; egress: { configured: boolean } };
+    expect(body.listener.tls).toBe(false);
+    expect(body.accounts.length).toBe(2);
+    expect(body.load.perAccountCap).toBe(3);
+    expect(body.egress.configured).toBe(true);
+
+    const noToken = await fetch(`${base}/gateway/status`);
+    expect(noToken.status).toBe(401);
+    const wrong = await fetch(`${base}/gateway/status`, { headers: { "x-gateway-token": "nope" } });
+    expect(wrong.status).toBe(401);
+  });
+
+  it("is 404 when status is not enabled", async () => {
+    const { base } = await poolApp({ accounts: 1, cap: 1 });
+    expect((await fetch(`${base}/gateway/status`)).status).toBe(404);
+  });
+
+  it("status reflects finished requests after real traffic", async () => {
+    const { base, upstream, app } = await poolApp({ accounts: 1, cap: 2, statusToken: "t".repeat(16) });
+    upstream.script.push({ text: "hello" });
+    await (await fetch(`${base}/v1/messages`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "x", stream: true }) })).text();
+    expect(app.stats.globalWindows()[0]!.count).toBe(1);
+    const res = await fetch(`${base}/gateway/status`, { headers: { "x-gateway-token": "t".repeat(16) } });
+    const body = await res.json() as { windows: Array<{ count: number; avgTotalMs: number | null }> };
+    expect(body.windows[0]!.count).toBe(1);
+    expect(body.windows[0]!.avgTotalMs).not.toBeNull();
   });
 });

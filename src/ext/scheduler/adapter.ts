@@ -40,6 +40,21 @@ export interface AdapterOptions {
   };
   now?(): number;
   onQueueChange?(length: number): void;
+  /** Called once per finished request (success, error, timeout, abort). */
+  onComplete?(record: CompletedRequest): void;
+}
+
+export interface CompletedRequest {
+  requestId: string;
+  accountId?: string;
+  resolvedModel: string;
+  requestedModel?: string;
+  agentKind: string;
+  status: number;
+  queueWaitMs: number;
+  ttfbMs: number | null;
+  totalMs: number;
+  errored: boolean;
 }
 
 export interface AdapterResult extends SendResult {
@@ -59,7 +74,11 @@ interface Waiter {
   body: Buffer;
   resolvedModel: string;
   requestedModel?: string;
+  agentKind: string;
   signal?: AbortSignal;
+  admittedAt: number;
+  dispatchedAt?: number;
+  firstByteAt?: number;
   resolve(r: AdapterResult): void;
   reject(e: Error): void;
   timer?: ReturnType<typeof setTimeout>;
@@ -87,7 +106,7 @@ export class SchedulerAdapter {
       now: this.now,
       accounts: () => this.snapshot(),
       events: {
-        onDispatched: (d) => { void this.run(d.meta, d.accountId); },
+        onDispatched: (d) => { void this.run(d.meta, d.accountId).catch(() => { /* recorded + surfaced via the waiter */ }); },
         onQueueChange: (n) => opts.onQueueChange?.(n),
       },
     });
@@ -125,8 +144,10 @@ export class SchedulerAdapter {
       this.waiters.set(input.id, {
         body: r.bodyAfterAlias,
         resolvedModel: r.resolved,
+        agentKind: meta.agentKind,
         ...(r.requested !== undefined ? { requestedModel: r.requested } : {}),
         ...(input.signal ? { signal: input.signal } : {}),
+        admittedAt: this.now(),
         resolve,
         reject,
         timer,
@@ -164,6 +185,7 @@ export class SchedulerAdapter {
     }
     const ac = new AbortController();
     this.abortControllers.set(meta.id, ac);
+    waiter.dispatchedAt = this.now();
     waiter.signal?.addEventListener("abort", () => ac.abort(), { once: true });
 
     try {
@@ -177,8 +199,10 @@ export class SchedulerAdapter {
         signal: ac.signal,
       });
       account.runtime.noteSuccess();
+      waiter.firstByteAt = this.now();
       this.waiters.delete(meta.id);
       if (waiter.timer) clearTimeout(waiter.timer);
+      this.emitCompletion(waiter, meta.id, accountId, upstream.status, false);
 
       const body = this.wrapAndRelease(meta.id, upstream.body, ac);
       waiter.resolve({
@@ -196,12 +220,32 @@ export class SchedulerAdapter {
       if (w) {
         this.waiters.delete(meta.id);
         if (w.timer) clearTimeout(w.timer);
+        this.emitCompletion(w, meta.id, accountId, 0, true);
         this.finalize(meta.id, "failed");
         w.reject(err as Error);
       } else {
         this.finalize(meta.id, "failed");
       }
     }
+  }
+
+  /** Record a finished request for the stats windows (F-06). */
+  private emitCompletion(waiter: Waiter, requestId: string, accountId: string | undefined, status: number, errored: boolean): void {
+    if (!this.opts.onComplete) return;
+    const completedAt = this.now();
+    const dispatchedAt = waiter.dispatchedAt ?? completedAt;
+    this.opts.onComplete({
+      requestId,
+      ...(accountId ? { accountId } : {}),
+      resolvedModel: waiter.resolvedModel,
+      ...(waiter.requestedModel !== undefined ? { requestedModel: waiter.requestedModel } : {}),
+      agentKind: waiter.agentKind,
+      status,
+      queueWaitMs: Math.max(0, dispatchedAt - waiter.admittedAt),
+      ttfbMs: waiter.firstByteAt !== undefined ? Math.max(0, waiter.firstByteAt - dispatchedAt) : null,
+      totalMs: Math.max(0, completedAt - waiter.admittedAt),
+      errored,
+    });
   }
 
   /** Release the slot when the client has consumed (or dropped) the stream. */

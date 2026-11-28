@@ -16,10 +16,13 @@ import { createDialer, type Dialer } from "../egress/dialer.js";
 import { parseSocks5Url, Socks5Error, EgressError } from "../egress/socks5.js";
 import { SchedulerAdapter } from "../scheduler/adapter.js";
 import type { AccountPool } from "../accounts/pool.js";
+import { StatsRing } from "../stats/ring.js";
+import { buildStatus } from "../stats/status.js";
 
 export interface GatewayApp {
   listener: GatewayListener;
   dialer: Dialer;
+  stats: StatsRing;
   close(): Promise<void>;
 }
 
@@ -37,14 +40,11 @@ export interface GatewayAppOptions {
   upstreamBaseUrl: string;
   transformBody?(body: string, resolvedModel: string, requested: string | undefined): string;
   ready?(): { ready: boolean; detail: string };
+  /** Enables GET /gateway/status on loopback. Token required when set. */
+  statusToken?: string;
 }
 
-interface SchedulerStats {
-  queueLength: number;
-  oldestWaitMs: number;
-}
-
-export async function startGatewayApp(opts: GatewayAppOptions): Promise<GatewayApp & { stats(): SchedulerStats }> {
+export async function startGatewayApp(opts: GatewayAppOptions): Promise<GatewayApp> {
   const { config } = opts;
   if (!config.enabled) throw new Error("gateway: gateway.enabled is false");
   if (!config.egress) throw new Error("gateway: gateway.egress.socks5 is required — the gateway never dials directly (R-06)");
@@ -60,6 +60,8 @@ export async function startGatewayApp(opts: GatewayAppOptions): Promise<GatewayA
   });
 
   const aliases = compileAliasTable(config.models);
+  const statsRing = new StatsRing({ windows: config.stats.windows, ringSize: config.stats.ringSize });
+  const startedAt = Date.now();
 
   /** One upstream call with fully built headers; the shared transport. */
   const callUpstream = async (body: string | Buffer, headers: Record<string, string>, signal?: AbortSignal) => {
@@ -108,6 +110,20 @@ export async function startGatewayApp(opts: GatewayAppOptions): Promise<GatewayA
       send: async ({ body, headers, signal }) => {
         const upstream = await callUpstream(body, headers, signal);
         return { status: upstream.status, headers: upstream.headers, body: upstream.body };
+      },
+      onComplete: (rec) => {
+        statsRing.push({
+          requestId: rec.requestId,
+          ...(rec.accountId ? { accountId: rec.accountId } : {}),
+          resolvedModel: rec.resolvedModel,
+          ...(rec.requestedModel !== undefined ? { requestedModel: rec.requestedModel } : {}),
+          agentKind: rec.agentKind,
+          status: rec.status,
+          queueWaitMs: rec.queueWaitMs,
+          ttfbMs: rec.ttfbMs,
+          totalMs: rec.totalMs,
+          errored: rec.errored,
+        });
       },
     });
   }
@@ -165,15 +181,33 @@ export async function startGatewayApp(opts: GatewayAppOptions): Promise<GatewayA
       }
     },
     ...(opts.ready ? { ready: opts.ready } : {}),
+    ...(opts.statusToken !== undefined
+      ? {
+          statusToken: opts.statusToken,
+          status: (token: string | null) => {
+            if (opts.statusToken && token !== opts.statusToken) {
+              return { status: 401, body: { type: "error", error: { type: "authentication_error", message: "bad or missing x-gateway-token" }, request_id: "req_gateway_status" } };
+            }
+            return {
+              status: 200,
+              body: buildStatus({
+                config,
+                ...(opts.pool ? { pool: opts.pool } : {}),
+                stats: statsRing,
+                listener: { addresses: listener.addresses, port: listener.port },
+                startedAt,
+                queue: { queueLength: adapter?.queueLength() ?? 0, oldestWaitMs: adapter?.oldestWaitMs() ?? 0 },
+              }),
+            };
+          },
+        }
+      : {}),
   });
 
   return {
     listener,
     dialer,
-    stats: () => ({
-      queueLength: adapter?.queueLength() ?? 0,
-      oldestWaitMs: adapter?.oldestWaitMs() ?? 0,
-    }),
+    stats: statsRing,
     close: async () => {
       dialer.close();
       await listener.close();

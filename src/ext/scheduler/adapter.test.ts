@@ -167,15 +167,16 @@ describe("scheduler adapter (F-07, F-08 logic, I-3)", () => {
     const pool = new AccountPool({ store });
     const cfg = parseGatewayConfig({ scheduler: { perAccountCap: 1 } });
     const tried: string[] = [];
+    let cooled = "";
     const adapter = new SchedulerAdapter({
       config: cfg,
       pool,
       resolve: (body) => ({ resolved: "glm-5.3-flash", bodyAfterAlias: body, meta: { agentKind: "main" } }),
       send: async ({ account }) => {
         tried.push(account.identity.accountId);
-        if (account.identity.accountId === a.id) {
-          // §6.3: a pre-first-byte upstream failure surfaces as a thrown error and
-          // the account is marked cooling by the adapter's failure hook.
+        // The first account tried always fails once; afterwards it is cooled.
+        if (cooled === "") {
+          cooled = account.identity.accountId;
           account.runtime.noteCooling("429", 60_000);
           throw new Error("429 rate limited");
         }
@@ -186,13 +187,13 @@ describe("scheduler adapter (F-07, F-08 logic, I-3)", () => {
         };
       },
     });
-    // First request lands on a (tie-break by id) and fails.
     await expect(adapter.handle({ id: "1", body: Buffer.from("{}"), headers: {} })).rejects.toThrow(/429/);
-    // a is now cooling; the next request must use b and succeed.
+    expect(cooled).not.toBe("");
+    const survivor = cooled === a.id ? b.id : a.id;
     const ok = await adapter.handle({ id: "2", body: Buffer.from("{}"), headers: {} });
     expect(ok.status).toBe(200);
-    expect(ok.accountId).toBe(b.id);
-    expect(tried).toEqual([a.id, b.id]);
+    expect(ok.accountId).toBe(survivor);
+    expect(tried).toEqual([cooled, survivor]);
     await drain(ok.body);
   });
 

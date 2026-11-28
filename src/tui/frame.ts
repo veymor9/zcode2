@@ -105,6 +105,8 @@ export interface FrameState {
   logView: ReadonlyArray<{ level: string; text: string }>;
   logFollowing: boolean;
   logFromBottom: number;
+  /** FORK-HOOK gateway-tui: gateway panels appended after the log card when set. */
+  gateway?: { lines: ReadonlyArray<{ text: string }> };
   toast: { text: string; kind: "ok" | "err" | "info" } | null;
   width: number;
   height: number;
@@ -624,6 +626,13 @@ export function buildFrame(s: FrameState): Frame {
     }
   }
   emit(renderBottomBorder(w));
+
+  // FORK-HOOK gateway-tui (src/ext/tui/panels.ts): the gateway block is appended
+  // verbatim after the log card; the ext layer owns its text and colors.
+  if (s.gateway && s.gateway.lines.length > 0) {
+    emit("");
+    for (const line of s.gateway.lines) emit(line.text);
+  }
 
   // --- Toast + footer ------------------------------------------------------
   if (s.toast) {

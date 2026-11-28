@@ -32,6 +32,10 @@ export interface GatewayDeps {
   countTokens?(req: GatewayRequest): Promise<GatewayResponse>;
   /** Readiness probe; when absent, ready iff the gateway is listening. */
   ready?(): { ready: boolean; detail: string };
+  /** Headless status view-model (G-02): served only on loopback with a token. */
+  status?(token: string | null): { status: number; body: unknown };
+  /** Token configured for /gateway/status (access.tokens[0] or ZCODE_GATEWAY_TOKEN). */
+  statusToken?: string;
   /** Clock, for deterministic tests. */
   now?(): number;
 }
@@ -212,6 +216,26 @@ export async function startGateway(deps: GatewayDeps): Promise<GatewayListener> 
       const url = new URL(req.url ?? "/", "http://gateway.local");
       const path = url.pathname;
       const method = req.method ?? "GET";
+
+      if (method === "GET" && path === "/gateway/status") {
+        if (!deps.status) {
+          res.writeHead(404, { "content-type": "application/json", "request-id": reqId });
+          res.end(errorEnvelope(reqId, "not_found_error", "status endpoint is not enabled"));
+          return;
+        }
+        // Loopback only, and a token is required whenever one is configured (G-02).
+        const loopback = peer === "127.0.0.1" || peer === "::1";
+        if (!loopback) {
+          res.writeHead(403, { "content-type": "application/json", "request-id": reqId });
+          res.end(errorEnvelope(reqId, "permission_error", "status is loopback-only"));
+          return;
+        }
+        const token = (headersToRecord(req)["x-gateway-token"] ?? null) || null;
+        const out = deps.status(token);
+        res.writeHead(out.status, { "content-type": "application/json", "request-id": reqId });
+        res.end(JSON.stringify(out.body));
+        return;
+      }
 
       if (method === "GET" && (path === "/healthz" || path === "/readyz")) {
         const readiness = deps.ready?.() ?? { ready: true, detail: "listening" };
