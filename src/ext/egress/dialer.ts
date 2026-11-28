@@ -11,7 +11,7 @@
 
 import type { TLSSocket } from "node:tls";
 import type { Socket } from "node:net";
-import { socks5Connect, socks5TlsConnect, type Socks5TlsOptions } from "./socks5.js";
+import { socks5Connect, socks5TlsConnect, EgressError, type Socks5TlsOptions } from "./socks5.js";
 
 export interface DialerFetchOptions {
   method?: string;
@@ -160,7 +160,7 @@ export function createDialer(cfg: DialerConfig): Dialer {
         socket.destroy();
         reject(err);
       }
-      function onError(e: Error): void { finish(e); }
+      function onError(e: Error): void { finish(new EgressError(`dialer: ${e.message}`, e)); }
       function onClose(): void { finish(new Error("dialer: connection closed before response")); }
       function onData(chunk: Buffer): void {
         buf = Buffer.concat([buf, chunk]);

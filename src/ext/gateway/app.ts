@@ -53,11 +53,13 @@ export async function startGatewayApp(opts: GatewayAppOptions): Promise<GatewayA
   validateSocks5Url(config.egress.socks5);
   const { proxyHost, proxyPort } = parseSocks5Url(config.egress.socks5);
 
+  const ca = config.egress.caFile ? (await import("node:fs")).readFileSync(config.egress.caFile) : undefined;
   const dialer = createDialer({
     proxyHost,
     proxyPort,
     targetHost: "unused", // overwritten per request by the dialer
     targetPort: 0,
+    ...(ca ? { ca } : {}),
   });
 
   const aliases = compileAliasTable(config.models);

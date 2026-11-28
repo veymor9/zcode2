@@ -84,6 +84,7 @@ gateway:
   egress:
     socks5: "socks5h://proxy.internal:1080"   # socks5 | socks5h, no credentials
     failClosed: true         # must be true; false is rejected
+    caFile: /etc/gateway/upstream-ca.pem   # optional: private CA / pinning for the upstream TLS
     pool: { maxIdle: 32, idleMs: 60000 }
   models:
     aliases:

@@ -42,6 +42,8 @@ export interface GatewayEgressConfig {
   /** `socks5://host:port` or `socks5h://host:port` — no credentials, no other scheme (A-01). */
   socks5: string;
   failClosed: boolean;
+  /** Optional PEM CA bundle for TLS verification of the upstream (private CA / pinning). */
+  caFile?: string;
   pool: { maxIdle: number; idleMs: number };
 }
 
@@ -183,9 +185,11 @@ export function parseGatewayConfig(raw: unknown): GatewayConfig {
     const socks5 = nonEmptyString(raw.egress.socks5, "egress.socks5");
     validateSocks5Url(socks5);
     const poolRaw = isObject(raw.egress.pool) ? raw.egress.pool : {};
+    const caFile = raw.egress.caFile === undefined ? undefined : nonEmptyString(raw.egress.caFile, "egress.caFile");
     egress = {
       socks5,
       failClosed: bool(raw.egress.failClosed, "egress.failClosed", true),
+      ...(caFile ? { caFile } : {}),
       pool: {
         maxIdle: positiveInt(poolRaw.maxIdle, "egress.pool.maxIdle", 32, 1, 1024),
         idleMs: positiveInt(poolRaw.idleMs, "egress.pool.idleMs", 60_000, 1000),

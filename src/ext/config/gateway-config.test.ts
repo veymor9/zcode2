@@ -138,3 +138,13 @@ describe("models / alias table (ADR-003)", () => {
     expect(() => parseGatewayConfig({ stats: { windows: [0] } })).toThrow(/stats\.windows/);
   });
 });
+
+describe("egress.caFile", () => {
+  it("accepts an optional CA file path", () => {
+    const cfg = parseGatewayConfig({ egress: { socks5: "socks5://127.0.0.1:1080", caFile: "/etc/ca.pem" } });
+    expect(cfg.egress?.caFile).toBe("/etc/ca.pem");
+  });
+  it("rejects an empty CA path", () => {
+    expect(() => parseGatewayConfig({ egress: { socks5: "socks5://127.0.0.1:1080", caFile: "  " } })).toThrow(/caFile/);
+  });
+});

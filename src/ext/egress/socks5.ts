@@ -156,7 +156,7 @@ export async function socks5TlsConnect(opts: Socks5TlsOptions): Promise<tls.TLSS
       },
       () => {
         if (!t.authorized) {
-          const err = new Socks5Error(`tls: certificate not authorized: ${String(t.authorizationError)}`);
+          const err = new EgressError(`tls: certificate not authorized: ${String(t.authorizationError)}`);
           t.destroy();
           reject(err);
           return;
@@ -164,7 +164,7 @@ export async function socks5TlsConnect(opts: Socks5TlsOptions): Promise<tls.TLSS
         resolve(t);
       },
     );
-    t.once("error", reject);
-    opts.signal?.addEventListener("abort", () => { t.destroy(); reject(new Socks5Error("tls: aborted")); }, { once: true });
+    t.once("error", (e: Error) => reject(new EgressError(`tls: ${e.message}`, e)));
+    opts.signal?.addEventListener("abort", () => { t.destroy(); reject(new EgressError("tls: aborted")); }, { once: true });
   });
 }

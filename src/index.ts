@@ -137,6 +137,9 @@ function dispatchCli(args: string[]): void {
     // Kept for muscle memory under `--cli`: the default dispatch already
     // routes `tui` to the TUI, but `--cli tui` should not regress to an error.
     launchTui(parseServeArgs(args.slice(1)));
+  } else if (cmd === "gateway") {
+    // FORK-HOOK gateway-cli: headless gateway entry (src/ext/entry/gateway-cli.ts).
+    void import("./ext/entry/gateway-cli.js").then((m) => m.runGatewayCli(args.slice(1)));
   } else if (cmd === "serve" || cmd.endsWith(".yaml") || cmd.endsWith(".yml")) {
     const serveArgs = cmd === "serve"
       ? parseServeArgs(args.slice(1))
@@ -171,6 +174,7 @@ Usage:
   zcode-proxy                       Interactive terminal UI (default):
                                     login, start/stop, live logs
   zcode-proxy [debug] [config.yaml] Same, with debug diagnostics / custom config
+  zcode-proxy gateway [config.yaml] Start the fork gateway (headless, needs gateway: config)
   zcode-proxy serve [config.yaml]   Start the proxy server (classic CLI mode)
   zcode-proxy serve debug [config.yaml]
                                     Start with verbose per-request diagnostics

@@ -25,6 +25,7 @@ gateway:
   egress:
     socks5: "socks5h://127.0.0.1:1080"   # no-auth SOCKS5 only
     failClosed: true                       # must be true
+    # caFile: /etc/gateway/upstream-ca.pem  # optional: private CA / pinning for the upstream TLS
     pool: { maxIdle: 32, idleMs: 60000 }
 
   models:
