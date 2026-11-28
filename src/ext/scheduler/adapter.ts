@@ -176,7 +176,17 @@ export class SchedulerAdapter {
     }
   }
 
+  /** Never rejects: every outcome is delivered through the waiter or swallowed. */
   private async run(meta: RequestMeta, accountId: string): Promise<void> {
+    try {
+      await this.runInner(meta, accountId);
+    } catch {
+      // runInner routes failures to the waiter; a throw here would be a bug,
+      // but it must never become an unhandled rejection.
+    }
+  }
+
+  private async runInner(meta: RequestMeta, accountId: string): Promise<void> {
     const waiter = this.waiters.get(meta.id);
     const account = this.opts.pool.get(accountId);
     if (!waiter || !account) {

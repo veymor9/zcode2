@@ -38,14 +38,15 @@ else
   git diff --name-only --diff-filter=U | sed 's/^/  /'
 fi
 
-# Touch-budget check: upstream files modified by this fork, excluding lockfile.
-BASE="$(git merge-base HEAD dc7ca60 2>/dev/null || git merge-base HEAD "$UPSTREAM_REF")"
-echo "[sync] fork-modified upstream files (excluding src/ext, tests/ext, docs, lockfile):"
-git diff --name-only "$BASE"..dc7ca60 2>/dev/null | head -0
-git diff --name-only "$UPSTREAM_REF"..HEAD -- ':!src/ext' ':!tests/ext' ':!docs' ':!scripts/ext' \
-  ':!bun.lock' ':!FORK_PATCHES.md' ':!README.fork.md' | sed 's/^/  /'
-COUNT=$(git diff --name-only "$UPSTREAM_REF"..HEAD -- ':!src/ext' ':!tests/ext' ':!docs' ':!scripts/ext' \
-  ':!bun.lock' ':!FORK_PATCHES.md' ':!README.fork.md' | wc -l)
+# Touch budget (§6.12): count only files that EXIST in upstream and were modified
+# by this fork. New files (deploy/, new fixtures, new docs, src/ext) cost nothing
+# at merge time, so they are not charged against the budget.
+echo "[sync] modified upstream-owned files (new files excluded; budget 12):"
+changed=$(git diff --diff-filter=M --name-only "$UPSTREAM_REF"..HEAD -- \
+  ':!src/ext' ':!tests/ext' ':!scripts/ext' ':!bun.lock' ':!FORK_PATCHES.md' ':!README.fork.md' \
+  | while read -r f; do git cat-file -e "$UPSTREAM_REF:$f" 2>/dev/null && echo "$f"; done)
+echo "$changed" | sed '/^$/d; s/^/  /'
+COUNT=$(printf '%s\n' "$changed" | sed '/^$/d' | wc -l)
 echo "[sync] touched upstream files: $COUNT (budget: 12)"
 
 if [ "${1:-}" = "--test" ]; then
