@@ -246,3 +246,32 @@ describe("TLS listener (F-05)", () => {
   });
 });
 
+
+describe("gateway tokens (G-01)", () => {
+  it("requires a token on /v1/messages when tokens are configured, but not on bootstrap routes", async () => {
+    const { base } = await gatewayWith({ access: { allowCidrs: ["127.0.0.1/32"], tokens: ["unit-test-token-123"] } });
+    // Bootstrap stays open so CCD can start.
+    expect((await fetch(`${base}/v1/models`)).status).toBe(200);
+    expect((await fetch(`${base}/healthz`)).status).toBe(200);
+    // Everything else needs the token.
+    const noToken = await fetch(`${base}/v1/messages`, { method: "POST", body: "{}" });
+    expect(noToken.status).toBe(401);
+    expect(((await noToken.json()) as { error: { type: string } }).error.type).toBe("authentication_error");
+    const badToken = await fetch(`${base}/v1/messages`, { method: "POST", body: "{}", headers: { "x-api-key": "wrong" } });
+    expect(badToken.status).toBe(401);
+    const okToken = await fetch(`${base}/v1/messages`, {
+      method: "POST", headers: { authorization: "Bearer unit-test-token-123", "content-type": "application/json" },
+      body: JSON.stringify({ messages: [] }),
+    });
+    expect(okToken.status).toBe(200);
+  });
+
+  it("checkGatewayToken accepts bearer and raw, rejects wrong and empty", async () => {
+    const { checkGatewayToken } = await import("./server.js");
+    expect(checkGatewayToken("Bearer abc", ["abc"])).toBe(true);
+    expect(checkGatewayToken("abc", ["abc"])).toBe(true);
+    expect(checkGatewayToken("abcd", ["abc"])).toBe(false);
+    expect(checkGatewayToken(undefined, ["abc"])).toBe(false);
+    expect(checkGatewayToken("abc", [])).toBe(false);
+  });
+});

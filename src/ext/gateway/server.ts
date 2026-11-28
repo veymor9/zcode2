@@ -15,6 +15,7 @@
  */
 
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
+import { timingSafeEqual as tlsSafeEqual } from "node:crypto";
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
@@ -163,6 +164,19 @@ function errorEnvelope(reqId: string, type: string, message: string): Buffer {
   }), "utf8");
 }
 
+/** Constant-time token check (mirrors the fork's proxy-key gate). */
+export function checkGatewayToken(presented: string | undefined, tokens: string[]): boolean {
+  if (!presented || tokens.length === 0) return false;
+  const trimmed = presented.trim();
+  const value = trimmed.startsWith("Bearer ") ? trimmed.slice(7).trim() : trimmed;
+  const a = Buffer.from(value, "utf-8");
+  for (const t of tokens) {
+    const b = Buffer.from(t, "utf-8");
+    if (a.length === b.length && tlsSafeEqual(a, b)) return true;
+  }
+  return false;
+}
+
 function newRequestId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(12));
   return `req_${Buffer.from(bytes).toString("hex")}`;
@@ -216,6 +230,22 @@ export async function startGateway(deps: GatewayDeps): Promise<GatewayListener> 
       const url = new URL(req.url ?? "/", "http://gateway.local");
       const path = url.pathname;
       const method = req.method ?? "GET";
+
+      // Optional gateway tokens (G-01): when configured, every route except the
+      // CCD bootstrap surface (/v1/models, healthz, readyz) requires a token.
+      // Accepted in Authorization: Bearer or x-api-key, like the fork's gate.
+      if (config.access.tokens.length > 0) {
+        const bootstrap = path === "/v1/models" || path.startsWith("/v1/models/") || path === "/healthz" || path === "/readyz";
+        if (!bootstrap) {
+          const hdrs = headersToRecord(req);
+          const presented = hdrs["authorization"] ?? hdrs["x-api-key"];
+          if (!checkGatewayToken(presented, config.access.tokens)) {
+            res.writeHead(401, { "content-type": "application/json", "request-id": reqId });
+            res.end(errorEnvelope(reqId, "authentication_error", "invalid or missing gateway token"));
+            return;
+          }
+        }
+      }
 
       if (method === "GET" && path === "/gateway/status") {
         if (!deps.status) {

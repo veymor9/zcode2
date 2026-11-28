@@ -19,6 +19,12 @@ here with the reason. Seeds from §10 are folded in as they are walked (G8).
 | G4-1 | The fork's legacy dial-direct call sites (login, update check, `ordered-transport.ts`, CAPTCHA assets) are not routed through the dialer — they are outside the gateway's traffic but inside the same process. | G4 (documented), G-13 | Recorded as a boundary in ADR-013 and `docs/research/leak-check.md`; routing them is G-13. |
 | G4-2 | `setSecureContext` is absent on Bun 1.4.0's `node:https`, so TLS rotation is a listener rebind rather than an in-place swap. | G3, G-17 | ADR-012 updated; a cert watcher with debounce is the G8/G11 follow-up. |
 | G3-1 | IPv6 CIDR matching is exact-address only (`/128`); broader IPv6 prefixes are not supported. | G3 | Baseline allow-list uses RFC 1918 IPv4 + `::1/128`; broader v6 is a G-01 follow-up. |
+| G8-1 | Gateway tokens were only on `/gateway/status`; `/v1/*` relied on CIDR alone. | G8 | **Closed:** `access.tokens` now gates every non-bootstrap route (models/healthz/readyz stay open for CCD startup); constant-time check; tests added. |
+| G8-2 | Slow-client / FD exhaustion limits (G-04, G-11) are not implemented beyond Node socket defaults. | G8 | Backlog: needs a reverse proxy or `LimitNOFILE` + idle timeouts; documented in SECURITY.md. |
+| G8-3 | Debug logging redaction is not wired for the gateway (no bodies/headers are logged today, so the risk is future-only). | G8 | Backlog with SECURITY.md note; add a redaction helper before any body logging lands. |
+| G8-4 | Kernel-level leak capture (tcpdump/strace against a live proxy) needs the PO host. | G8 | Spike-level evidence in leak-check.md; PO procedure documented. |
+| G8-5 | Certificate expiry warning in the TUI (G-17) not implemented. | G8 | Backlog; ADR-012 rebind reload exists. |
+| G8-6 | TUI account actions (enable/solo/rename/remove/login) are declared in the view-model and key-help but their event wiring into `src/tui/app.ts` is deferred. | G8 | Backlog for G9/G11; the status endpoint and store API already support them. |
 
 ## §10 seeds (walked in G8)
 
