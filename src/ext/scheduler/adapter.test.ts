@@ -254,4 +254,74 @@ describe("scheduler adapter (F-07, F-08 logic, I-3)", () => {
     expect(upstreamAborted).toBe(true);
     expect(adapter).toBeTruthy();
   });
+
+  it("fails over on an upstream 429 before any byte and returns the second account's 200", async () => {
+    const root = mkdtempSync(join(tmpdir(), "gw-adapter-fo2-"));
+    dirs.push(root);
+    const store = new AccountStore({ root, seed: "s" });
+    const a = store.create("a");
+    const b = store.create("b");
+    await store.saveCredential(a.id, { accessToken: "tok-a" });
+    await store.saveCredential(b.id, { accessToken: "tok-b" });
+    const pool = new AccountPool({ store });
+    const cfg = parseGatewayConfig({ scheduler: { perAccountCap: 1 } });
+    const tried: string[] = [];
+    const adapter = new SchedulerAdapter({
+      config: cfg,
+      pool,
+      resolve: (body) => ({ resolved: "glm-5.3-flash", bodyAfterAlias: body, meta: { agentKind: "main" } }),
+      send: async ({ account }: { account: { identity: { accountId: string } } }) => {
+        const id = account.identity.accountId;
+        tried.push(id);
+        if (tried.length === 1) {
+          // The first account is rate-limited: an account-level status, not a throw.
+          return {
+            status: 429,
+            headers: { "retry-after": "30" } as Record<string, string>,
+            body: new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new TextEncoder().encode("{}")); c.close(); } }),
+          };
+        }
+        return {
+          status: 200,
+          headers: { "content-type": "text/event-stream" } as Record<string, string>,
+          body: new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new TextEncoder().encode("ok")); c.close(); } }),
+        };
+      },
+    });
+
+    const r = await adapter.handle({ id: "fo-1", body: Buffer.from("{}"), headers: {} });
+    expect(r.status).toBe(200);
+    expect(tried.length).toBe(2);
+    expect(tried[0]).not.toBe(tried[1]);
+    expect(r.accountId).toBe(tried[1]!);
+    expect(await drain(r.body)).toBe("ok");
+
+    // The 429 account is now cooling: a fresh request must not pick it.
+    const r2 = await adapter.handle({ id: "fo-2", body: Buffer.from("{}"), headers: {} });
+    expect(r2.accountId).not.toBe(tried[0]);
+    await drain(r2.body);
+  });
+
+  it("surfaces the upstream 429 when no other account is eligible", async () => {
+    const root = mkdtempSync(join(tmpdir(), "gw-adapter-fo3-"));
+    dirs.push(root);
+    const store = new AccountStore({ root, seed: "s" });
+    const a = store.create("only");
+    await store.saveCredential(a.id, { accessToken: "tok" });
+    const pool = new AccountPool({ store });
+    const cfg = parseGatewayConfig({ scheduler: { perAccountCap: 1 } });
+    const adapter = new SchedulerAdapter({
+      config: cfg,
+      pool,
+      resolve: (body) => ({ resolved: "glm-5.3-flash", bodyAfterAlias: body, meta: { agentKind: "main" } }),
+      send: async () => ({
+        status: 429,
+        headers: {},
+        body: new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new TextEncoder().encode("limited")); c.close(); } }),
+      }),
+    });
+    const r = await adapter.handle({ id: "solo", body: Buffer.from("{}"), headers: {} });
+    expect(r.status).toBe(429);
+    expect(await drain(r.body)).toBe("limited");
+  });
 });

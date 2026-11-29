@@ -19,7 +19,9 @@ Wants=network-online.target
 Type=simple
 User=gateway
 Group=gateway
-ExecStart=/opt/zcode-gateway/gateway serve /etc/zcode-gateway/config.yaml
+# `gateway` is the headless entry that actually starts the gateway listener;
+# `serve` starts the fork's dashboard server and never binds the gateway.
+ExecStart=/opt/zcode-gateway/gateway gateway /etc/zcode-gateway/config.yaml
 Restart=on-failure
 RestartSec=2
 

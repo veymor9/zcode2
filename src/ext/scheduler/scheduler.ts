@@ -62,6 +62,10 @@ export interface DispatchDecision {
   kind: "dispatch";
   accountId: string;
   meta: RequestMeta;
+  /** 1-based attempt number for this request (failover increments it, §6.3). */
+  attempt: number;
+  /** Accounts already tried and excluded for this request. */
+  excluded: ReadonlySet<string>;
 }
 
 export interface WaitDecision {
@@ -141,6 +145,11 @@ export class SchedulerCore {
     }
     this.queue.push({ meta, arrivedAt: this.now(), attempts: 0, excluded: new Set() });
     this.metaById.set(meta.id, meta);
+    // The §6.3 attempt cap is fixed at admission: min(eligible accounts, 3).
+    // Computing it later would shrink it the moment the first account fails
+    // and turns cooling — which must not cancel a failover already in flight.
+    const eligibleAtAdmission = this.accounts().filter((a) => a.eligible).length;
+    this.maxAttemptsById.set(meta.id, Math.max(1, Math.min(eligibleAtAdmission, 3)));
     if (meta.clientRequestId) this.byClientId.set(meta.clientRequestId, meta.id);
     this.events.onQueueChange?.(this.queue.length);
     return { requestId: meta.id, coalesced: false };
@@ -194,7 +203,13 @@ export class SchedulerCore {
           requestCount: (this.chainTable.get(entry.meta.chainKey)?.requestCount ?? 0) + 1,
         });
       }
-      const decision: DispatchDecision = { kind: "dispatch", accountId, meta: entry.meta };
+      const decision: DispatchDecision = {
+        kind: "dispatch",
+        accountId,
+        meta: entry.meta,
+        attempt: entry.attempts + 1,
+        excluded: new Set(entry.excluded),
+      };
       out.push(decision);
       this.events.onDispatched?.(decision);
     }
@@ -268,27 +283,43 @@ export class SchedulerCore {
     this.events.onTerminal?.(requestId, state, accountId);
     this.terminals.set(requestId, state);
 
-    const retryable = opts.retry === true && (state === "failed") && (opts.excludeAccount === true);
+    // §6.3: requeue at the FRONT with the failed account excluded, but only
+    // before any response byte reached the client and only up to the attempt
+    // cap fixed at admission.
+    const meta = this.findEntryMeta(requestId);
+    const priorAttempts = meta ? (this.attemptsById.get(requestId) ?? 0) : 0;
+    const maxAttempts = this.maxAttemptsById.get(requestId) ?? 1;
+    const retryable =
+      opts.retry === true &&
+      state === "failed" &&
+      opts.excludeAccount === true &&
+      meta !== undefined &&
+      priorAttempts + 1 < maxAttempts;
+
     if (!retryable) {
       if (state === "completed") {
         // Touch the chain so affinity knows the cache was just used.
-        const entry = this.findEntryMeta(requestId);
-        if (entry?.chainKey) {
-          const rec = this.chainTable.get(entry.chainKey);
+        if (meta?.chainKey) {
+          const rec = this.chainTable.get(meta.chainKey);
           if (rec) rec.lastTouchAt = this.now();
         }
       }
+      this.attemptsById.delete(requestId);
+      this.maxAttemptsById.delete(requestId);
+      this.excludeById.delete(requestId);
       return { requeued: false };
     }
 
-    // Requeue at the FRONT with the failed account excluded (§6.3).
-    const meta = this.findEntryMeta(requestId);
-    if (!meta) return { requeued: false };
+    // Keep every exclusion from earlier attempts: an account that failed once
+    // must not be retried later in the same request.
+    const prev = this.excludeById.get(requestId) ?? new Set<string>();
+    prev.add(accountId);
+    this.excludeById.set(requestId, prev);
     const entry: QueueEntry = {
       meta,
       arrivedAt: this.now(),
-      attempts: 1,
-      excluded: new Set([accountId]),
+      attempts: priorAttempts + 1,
+      excluded: prev,
     };
     this.queue.unshift(entry);
     this.terminals.delete(requestId);
@@ -302,6 +333,10 @@ export class SchedulerCore {
 
   // Registered on admit and on dispatch so `finish` can find the meta.
   private metaById = new Map<string, RequestMeta>();
+  // Failover bookkeeping (§6.3): attempt count, cumulative exclusions, cap.
+  private attemptsById = new Map<string, number>();
+  private excludeById = new Map<string, Set<string>>();
+  private maxAttemptsById = new Map<string, number>();
 
   registerMeta(meta: RequestMeta): void {
     this.metaById.set(meta.id, meta);

@@ -41,7 +41,8 @@ status endpoint.
   `POST /v1/messages/count_tokens`, `GET /v1/models` and `/v1/models/{id}` in the official
   schema. Errors use the Anthropic envelope with a `request_id`.
 - **Model aliasing**: any Claude-style id (dated, `[1m]`-suffixed, unknown) resolves to a
-  configured target; unknown ids fall back to the default. The table is hot-reloadable config.
+  configured target; unknown ids fall back to the default. The table is ordinary config
+  (restart to change it).
 - **Multi-account** with a hard **per-account cap** (default 3) and a **FIFO queue**; balanced
   fill (2/2/2 before any account gets a third), cache **affinity** per conversation, and
   failover before the first byte.
@@ -49,8 +50,10 @@ status endpoint.
   the tunnel, fail-closed, and a static guard that forbids any other socket creation in new code.
 - **Live stats**: last 50 and last 100 requests (count, total, queue wait, TTFB, error rate,
   cache-hit ratio), global and per account.
-- **Loopback status endpoint** and **TUI panels** sharing one view-model.
-- **Optional TLS** on a domain, with SNI checks and certificate rotation.
+- **Loopback status endpoint** (the supported live view) and **TUI panels** sharing one
+  view-model (panel renderer tested; live wiring on the backlog, G8-6).
+- **Optional TLS** on a domain, with SNI checks (certificate rotation needs a restart on
+  Bun 1.4.0).
 - **Single-file Bun binary** for Linux (and the other platforms the upstream project builds).
 
 ## Requirements
@@ -102,9 +105,10 @@ gateway:
   logging: { level: info }     # reserved
 ```
 
-Hot reload: the config file is re-read on change; gateway keys apply to new requests while
-in-flight requests keep their admission-time snapshot. An invalid new config is rejected and
-the old one stays.
+Hot reload: **not implemented yet** (ADR-006 design; tracked as G-14 in `docs/GAPS.md`).
+The gateway reads the config at start and applies it to every request; change a key and
+restart the service. TLS certificate rotation is also a restart on Bun 1.4.0 (there is no
+`setSecureContext`); the readable cert file is re-read only at startup.
 
 ## Accounts and storage
 
@@ -117,29 +121,51 @@ Accounts live under `accounts.root`:
 <root>/accounts/<id>/state.json        counters/state, no secrets
 ```
 
-Add an account through the fork's login (`auth login zai`); the gateway wraps it per account.
-**Migrating an existing single-account install**: the first gateway start imports the fork's
+Add accounts with the CLI; each `add` mints a stable random id and device id:
+
+```bash
+# 1. Log the account in with the fork's own flow (writes ~/.zcode-proxy/credentials.json).
+bun run src/index.ts auth login zai
+# 2. Copy that file somewhere safe, then register it as a new gateway account.
+cp ~/.zcode-proxy/credentials.json /tmp/acc2.json
+bun run src/index.ts gateway accounts add acc2
+bun run src/index.ts gateway accounts import acc2 /tmp/acc2.json
+rm /tmp/acc2.json
+# Log in again for the next account and repeat; list shows id/state/label.
+bun run src/index.ts gateway accounts list
+```
+
+`import` accepts either a plain JSON credential (`accessToken`/`jwt`) or the fork's
+`{ encrypted: … }` blob (decrypted with `ZCODE_PROXY_CREDENTIAL_SECRET`, then re-encrypted
+under that same seed). `enable`/`disable`/`remove` manage an account without restarting the
+gateway. **Migrating an existing single-account install**: the first gateway start imports
 `~/.zcode-proxy/credentials.json` as account 1, non-destructively (the original file is kept),
-reusing `identity.deviceMid` as that account's device id. If the legacy blob was encrypted with
-a different `ZCODE_PROXY_CREDENTIAL_SECRET`, the import refuses (it verifies decryption first) —
-set the same seed on both sides.
+reusing `identity.deviceMid` as that account's device id. If the legacy blob was encrypted
+with a different `ZCODE_PROXY_CREDENTIAL_SECRET`, the import refuses (it verifies decryption
+first) — set the same seed on both sides.
 
 ## Running
 
 ```bash
-bun run src/index.ts serve            # the fork's server + dashboard; gateway starts if configured
+bun run src/index.ts gateway config.yaml   # headless: this is what the systemd unit runs
+bun run src/index.ts serve                 # the fork's own dashboard server (no gateway listener)
 ```
 
-The gateway runs on its **own** listener beside the fork's server, so both can coexist. For a
-headless deployment (systemd), start `serve` without a TTY and use the TUI-free path; a
-`--headless` flag and a systemd unit are provided in `deploy/` (G11).
+`gateway` starts the gateway listener and nothing else; it needs the `gateway:` section. The
+binary built with `bun run build:linux-x64` takes the same subcommand:
+`./zcode-proxy-linux-x64 gateway /etc/zcode-gateway/config.yaml`. For a headless deployment use
+`deploy/zcode-gateway.service` (it grants `CAP_NET_BIND_SERVICE` so port 601 works as the
+unprivileged `gateway` user).
 
 ## Statistics and status
 
-- TUI: the gateway block shows addresses/TLS/domain, queue load, per-account state, the 50/100
-  windows, aliases and recent requests.
-- Headless: `GET /gateway/status` on **loopback only**, with `x-gateway-token` when a token is
-  configured. It returns the same view-model (no secrets).
+- Headless / systemd: `GET /gateway/status` on **loopback only**, with `x-gateway-token` (or
+  the configured `access.tokens[0]`) when a token is set. It returns the same view-model the
+  TUI panels render (no secrets).
+- The TUI panel renderer (`src/ext/tui/panels.ts`) and its `src/tui/frame.ts` hook exist and
+  are tested; wiring the live stats feed into the running TUI and the account hot-keys is
+  still on the backlog (`docs/GAPS.md` G8-6), so today the status endpoint is the supported
+  live view.
 
 ## Security and privacy
 
@@ -162,7 +188,7 @@ bun x tsc --noEmit       # type check
 bun run build:linux-x64  # single-file binary
 ```
 
-The gateway adds ~270 tests under `src/ext/`; the full suite is ~1480.
+The gateway adds ~320 tests under `src/ext/`; the full suite is ~1500.
 
 ## Upstream merges
 
@@ -179,7 +205,8 @@ branch, prints conflicts and the touch-count; budget 12 files / 150 lines).
 | CCD gets 502 `api_error` | The SOCKS5 proxy is unreachable; the gateway fails closed. Check the proxy. |
 | CCD gets 401 | A token is configured (`access.tokens`); CCD must send it. |
 | `EACCES` binding port 601 | It is privileged; use systemd `CAP_NET_BIND_SERVICE` or a high port. |
-| Certificate change not picked up | Rotation is a rebind; confirm `reloadOnChange` and that new connections get the new cert. |
+| Certificate change not picked up | Bun 1.4.0 has no `setSecureContext`; restart the service so the listener re-reads the files. |
+| Account shows `auth_failed` | Re-run the fork's login, then `gateway accounts import <id> <cred.json>`; a fresh credential clears the latch. |
 
 ## Risk note
 

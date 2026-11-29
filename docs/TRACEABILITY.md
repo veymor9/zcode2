@@ -23,7 +23,7 @@ Updated at G12 (MASTER_PROMPT §9.2). Status values: **done** (evidence resolves
 | F-16 | Multi-account + per-account device id | G5 | `store.test.ts`, `pool.test.ts`, `identity.test.ts` | done (TUI actions G8-6) |
 | F-17 | Balanced fill | G6 | `scheduler.test.ts` (2/2/2, 3/2/2, 3/3/3), `app-pool.test.ts` | done |
 | F-18 | Ledger + cache affinity | G6 | `scheduler.test.ts` affinity (stay, bounded wait, migrate, stale), `classify` TTL | done |
-| F-19 | Failover on exhaustion/auth/errors | G6 | `scheduler.test.ts` requeue+exclude, `adapter.test.ts` 429→other account | partial (live multi-attempt in G9 PO run) |
+| F-19 | Failover on exhaustion/auth/errors | G6 | `scheduler.test.ts` requeue+exclude, `adapter.test.ts` 429→other account's 200, single-account 429 passthrough, `classifyStatus` | done (live CCD run = PO) |
 | F-20 | `README.fork.md` | G10 | `readme.test.ts` T-17 | done |
 | F-21 | Anthropic-protocol optimization | G3/G6 | SSE passthrough tests, error envelope, `request_id`, zero-buffer stream | done |
 | F-22 | CCD optimization / endpoint matrix | G9 | scenario script 9/9, ADR-002 matrix, 404-once | partial (full matrix = PO run) |

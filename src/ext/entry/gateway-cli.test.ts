@@ -60,3 +60,60 @@ describe("gateway-cli startFromConfig (G11 headless)", () => {
     await expect(startFromConfig(path)).rejects.toThrow(/gateway/);
   });
 });
+
+describe("gateway accounts CLI", () => {
+  async function capture(fn: () => Promise<void>): Promise<string> {
+    const chunks: string[] = [];
+    const orig = console.log;
+    console.log = (...a: unknown[]) => { chunks.push(a.join(" ")); };
+    try {
+      await fn();
+    } finally {
+      console.log = orig;
+    }
+    return chunks.join("\n");
+  }
+
+  it("adds an account, attaches a plain credential, toggles and removes it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gw-acct-"));
+    dirs.push(dir);
+    const cfgPath = writeConfig(dir, 1);
+    const { runGatewayCli } = await import("./gateway-cli.js");
+
+    const added = await capture(() => runGatewayCli(["accounts", "add", "second", cfgPath]));
+    const id = /created account ([a-f0-9]{8,32})/.exec(added)?.[1];
+    expect(id).toBeTruthy();
+
+    // A plain credential file (what an operator copies after the fork's login).
+    const cred = join(dir, "cred.json");
+    writeFileSync(cred, JSON.stringify({ accessToken: "tok-second", provider: "zai" }));
+    const imported = await capture(() => runGatewayCli(["accounts", "import", id!, cred, cfgPath]));
+    expect(imported).toContain("credential attached");
+
+    // It decrypts back with the same seed the store uses (no seed override here).
+    const { AccountStore } = await import("../accounts/store.js");
+    const store = new AccountStore({ root: join(dir, "accounts") });
+    expect((await store.loadCredential(id!))?.accessToken).toBe("tok-second");
+
+    const listed = await capture(() => runGatewayCli(["accounts", "list", cfgPath]));
+    expect(listed).toContain(id!);
+    expect(listed).toContain("enabled");
+
+    await capture(() => runGatewayCli(["accounts", "disable", id!, cfgPath]));
+    expect(new AccountStore({ root: join(dir, "accounts") }).get(id!)?.enabled).toBe(false);
+
+    await capture(() => runGatewayCli(["accounts", "enable", id!, cfgPath]));
+    expect(new AccountStore({ root: join(dir, "accounts") }).get(id!)?.enabled).toBe(true);
+
+    await capture(() => runGatewayCli(["accounts", "remove", id!, cfgPath]));
+    expect(new AccountStore({ root: join(dir, "accounts") }).get(id!)).toBeUndefined();
+  });
+
+  it("prints usage when no subcommand is given", async () => {
+    const out = await capture(async () => {
+      const { runGatewayCli } = await import("./gateway-cli.js");
+      await runGatewayCli(["accounts"]);
+    });
+    expect(out).toContain("gateway accounts list");
+  });
+});

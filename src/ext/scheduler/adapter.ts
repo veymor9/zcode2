@@ -63,6 +63,33 @@ export interface AdapterResult extends SendResult {
   resolvedModel: string;
 }
 
+/** §6.4: how an upstream status moves the account's state, if at all. */
+export function classifyStatus(status: number): "success" | "cooling" | "auth_failed" | "exhausted" | "failure" {
+  if (status < 400) return "success";
+  if (status === 401 || status === 403) return "auth_failed";
+  if (status === 429) return "cooling";
+  if (status === 402) return "exhausted";
+  if (status === 529 || status === 502 || status === 503 || status === 504) return "failure";
+  // Other 4xx are the request's fault, not the account's: leave it healthy.
+  return "success";
+}
+
+/** §6.3: only these account-level outcomes may move a request to another account. */
+function isFailoverStatus(status: number): boolean {
+  return status === 401 || status === 403 || status === 429 || status === 402;
+}
+
+/** `retry-after` in seconds or as an HTTP date; undefined when absent/unparseable. */
+function retryAfterMs(headers: Record<string, string>): number | undefined {
+  const raw = headers["retry-after"] ?? headers["Retry-After"];
+  if (!raw) return undefined;
+  const secs = Number(raw);
+  if (Number.isFinite(secs) && secs >= 0) return secs * 1000;
+  const at = Date.parse(raw);
+  if (!Number.isNaN(at)) return Math.max(0, at - Date.now());
+  return undefined;
+}
+
 export class QueuedTimeout extends Error {
   constructor() {
     super("queue timeout");
@@ -106,7 +133,9 @@ export class SchedulerAdapter {
       now: this.now,
       accounts: () => this.snapshot(),
       events: {
-        onDispatched: (d) => { void this.run(d.meta, d.accountId).catch(() => { /* recorded + surfaced via the waiter */ }); },
+        onDispatched: (d) => {
+          void this.run(d.meta, d.accountId).catch(() => { /* recorded + surfaced via the waiter */ });
+        },
         onQueueChange: (n) => opts.onQueueChange?.(n),
       },
     });
@@ -212,11 +241,42 @@ export class SchedulerAdapter {
         headers,
         signal: ac.signal,
       });
-      account.runtime.noteSuccess();
+
+      // §6.3/§6.4: the upstream status — not just a throw — drives account
+      // state, and an account-level failure before the first byte moves the
+      // request to another account (never after bytes reached the client).
+      const outcome = classifyStatus(upstream.status);
+      if (outcome === "success") {
+        account.runtime.noteSuccess();
+      } else if (outcome === "cooling") {
+        account.runtime.noteCooling(`upstream ${upstream.status}`, retryAfterMs(upstream.headers));
+      } else if (outcome === "auth_failed") {
+        account.runtime.noteAuthFailed(`upstream ${upstream.status}`);
+      } else if (outcome === "exhausted") {
+        account.runtime.noteExhausted(`upstream ${upstream.status}`);
+      } else {
+        account.runtime.noteFailure(`upstream ${upstream.status}`);
+      }
+
+      if (isFailoverStatus(upstream.status)) {
+        // The body was never handed out, so replaying is safe. The core owns
+        // the admission-time attempt cap; it requeues at the FRONT excluding
+        // this account and releases this attempt's slot. If it cannot, the
+        // upstream answer is surfaced below unchanged.
+        this.abortControllers.delete(meta.id);
+        const { requeued } = this.core.finish(meta.id, "failed", { retry: true, excludeAccount: true });
+        if (requeued) {
+          this.finalized.delete(meta.id); // a fresh terminal transition is allowed
+          void upstream.body.cancel().catch(() => {});
+          this.pump();
+          return;
+        }
+      }
+
       waiter.firstByteAt = this.now();
       this.waiters.delete(meta.id);
       if (waiter.timer) clearTimeout(waiter.timer);
-      this.emitCompletion(waiter, meta.id, accountId, upstream.status, false);
+      this.emitCompletion(waiter, meta.id, accountId, upstream.status, outcome !== "success");
 
       const body = this.wrapAndRelease(meta.id, upstream.body, ac);
       waiter.resolve({

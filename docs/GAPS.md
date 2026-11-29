@@ -24,7 +24,10 @@ here with the reason. Seeds from §10 are folded in as they are walked (G8).
 | G8-3 | Debug logging redaction is not wired for the gateway (no bodies/headers are logged today, so the risk is future-only). | G8 | Backlog with SECURITY.md note; add a redaction helper before any body logging lands. |
 | G8-4 | Kernel-level leak capture (tcpdump/strace against a live proxy) needs the PO host. | G8 | Spike-level evidence in leak-check.md; PO procedure documented. |
 | G8-5 | Certificate expiry warning in the TUI (G-17) not implemented. | G8 | Backlog; ADR-012 rebind reload exists. |
-| G8-6 | TUI account actions (enable/solo/rename/remove/login) are declared in the view-model and key-help but their event wiring into `src/tui/app.ts` is deferred. | G8 | Backlog for G9/G11; the status endpoint and store API already support them. |
+| G8-6 | TUI account actions (enable/solo/rename/remove/login) are declared in the view-model and key-help but their event wiring into `src/tui/app.ts` is deferred. | G8 | **Partially closed:** account management moved to `zcode-proxy gateway accounts list/add/import/enable/disable/remove` (headless, tested). The live TUI stats feed and key bindings remain backlog. |
+| G8-7 | ADR-006 specifies config hot reload (mtime watcher). Not implemented: the gateway reads the config once at start. README corrected to say so. | G8 | Backlog (G-14). Restart to apply config or cert changes. |
+| G8-8 | The systemd unit shipped with `ExecStart=… serve`, but `serve` never starts the gateway listener; the unit could not have worked. | G11 | **Closed:** unit now runs `gateway /etc/zcode-gateway/config.yaml` (the headless entry). |
+| G8-9 | HTTP 429/401/402/403 never moved an account into `cooling`/`auth_failed` and never triggered failover: the adapter only reacted to thrown errors, so a rate-limited account stayed "active" and every request kept using it. | G6/G12 | **Closed:** `classifyStatus()` maps status → state, `retry-after` is honored, and the adapter requeues to the front of the queue excluding the failed account up to `min(eligible, 3)` attempts (cap fixed at admission). Tests: 429 failover → other account's 200; single-account 429 surfaces unchanged. |
 
 ## §10 seeds (walked in G8)
 
