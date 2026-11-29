@@ -268,7 +268,7 @@ pins. A persistent install location is a PO decision (Q-3).
 
 ## 9. Research proxy probe (§4 of MASTER_PROMPT) — result
 
-Probed from inside the planning sandbox on 2026-11-28. The `192.168.7.7` address is
+Probed from inside the planning sandbox on 2026-11-28. The research-proxy address (kept in the PO's environment, not in the repo) is
 **not routed** from this session: `/dev/tcp` returns `Network is unreachable` and an
 HTTP probe to `:901` returns connection refused. The session has only the `lo`
 interface. No SOCKS5 greeting result could be recorded; per R-01 this stays
