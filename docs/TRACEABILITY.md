@@ -27,7 +27,7 @@ Updated at G12 (MASTER_PROMPT §9.2). Status values: **done** (evidence resolves
 | F-20 | `README.fork.md` | G10 | `readme.test.ts` T-17 | done |
 | F-21 | Anthropic-protocol optimization | G3/G6 | SSE passthrough tests, error envelope, `request_id`, zero-buffer stream | done |
 | F-22 | CCD optimization / endpoint matrix | G9 | scenario script 9/9, ADR-002 matrix, 404-once | partial (full matrix = PO run) |
-| F-23 | Test-first, green | all | 1493 pass / 0 fail, `tsc` clean | done |
+| F-23 | Test-first, green | all | 1494 pass / 0 fail, `tsc` clean | done |
 | F-24 | Single-file Bun build for AlmaLinux | G11 | `dist/` binary + sha256; binary full-path smoke; `deploy/` | done (systemd/SELinux = PO host) |
 | F-25 | Gap analysis | G8 | `docs/GAPS.md` (G0…G8 rows, §10 walk) | done |
 

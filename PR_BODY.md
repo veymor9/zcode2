@@ -54,7 +54,7 @@ budget, and the merge rehearsal against `TriDefender/zcode-api` is clean.
 
 ## Verification
 
-- `bun test` → **1493 pass / 0 fail** (stable across repeated runs; the pass also fixed a
+- `bun test` → **1494 pass / 0 fail** (stable across repeated runs; the pass also fixed a
   flaky soak by making the adapter dispatch path total).
 - `bun x tsc --noEmit` → clean.
 - Compiled single-file binary (`dist/zcode-proxy-linux-x64`, sha256 recorded in `dist/`) carried

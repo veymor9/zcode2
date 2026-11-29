@@ -12,7 +12,7 @@ proxy. Everything below is therefore proven **in-process or against mocks** unle
 
 ## Deterministic proof
 
-- `bun test` → **1493 pass / 0 fail**, stable across repeated runs (a flaky soak discovered
+- `bun test` → **1494 pass / 0 fail**, stable across repeated runs (a flaky soak discovered
   during this pass was fixed: the adapter's dispatch path is now total and cannot leak an
   unhandled rejection).
 - `bun x tsc --noEmit` → exit 0.
