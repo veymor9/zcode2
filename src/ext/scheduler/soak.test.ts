@@ -26,6 +26,15 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 
 describe("scheduler soak (T-16)", () => {
   it("200+ mixed requests leave zero leaked slots and stay within cap", async () => {
+    // I-3 corollary: the adapter must never leak a rejection onto the process.
+    // Only adapter-originated stacks are counted, so other test files loaded in
+    // the same process cannot make this flaky.
+    const escaped: string[] = [];
+    const onUnhandled = (r: unknown): void => {
+      const stack = (r as Error)?.stack ?? String(r);
+      if (stack.includes("/scheduler/adapter.ts")) escaped.push(stack);
+    };
+    process.on("unhandledRejection", onUnhandled);
     const root = mkdtempSync(join(tmpdir(), "gw-soak-"));
     try {
       const store = new AccountStore({ root, seed: "s" });
@@ -47,6 +56,9 @@ describe("scheduler soak (T-16)", () => {
       let maxLive = 0;
       let dispatched = 0;
       let aborted = 0;
+      // Fault injection belongs to the storm only; the final probe must succeed
+      // deterministically or the drain assertion below becomes flaky.
+      let injectFaults = true;
 
       const adapter = new SchedulerAdapter({
         config: cfg,
@@ -57,7 +69,7 @@ describe("scheduler soak (T-16)", () => {
           for (const v of live.values()) maxLive = Math.max(maxLive, v);
           const duration = Math.floor(rnd() * 8) + 1;
           await sleep(duration);
-          if (rnd() < 0.1) throw new Error("injected upstream fault");
+          if (injectFaults && rnd() < 0.1) throw new Error("injected upstream fault");
           let ticks = 0;
           const stream = new ReadableStream<Uint8Array>({
             async pull(c) {
@@ -112,6 +124,7 @@ describe("scheduler soak (T-16)", () => {
       expect(dispatched).toBeGreaterThanOrEqual(TOTAL - 5);
       // Every slot the adapter holds must be back to zero: ask for a capacity
       // probe — one account's worth of requests must all dispatch now.
+      injectFaults = false;
       const probe = await adapter.handle({ id: "probe", body: Buffer.from("{}"), headers: {} });
       expect(probe.status).toBe(200);
       await probe.body.cancel();
@@ -120,7 +133,9 @@ describe("scheduler soak (T-16)", () => {
       for (const n of live.values()) expect(n).toBeLessThanOrEqual(CAP * 4);
       expect(maxLive).toBeLessThanOrEqual(CAP);
       expect(aborted).toBeGreaterThan(0);
+      expect(escaped).toEqual([]);
     } finally {
+      process.off("unhandledRejection", onUnhandled);
       rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);

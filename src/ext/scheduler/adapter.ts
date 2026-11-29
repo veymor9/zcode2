@@ -153,6 +153,10 @@ export class SchedulerAdapter {
         timer,
       });
     });
+    // Observe the promise from the moment it exists: if admit()/pump() throw
+    // before the `await result` below attaches a handler, a later rejection
+    // (queue timer, abort) would otherwise surface as an unhandled rejection.
+    void result.catch(() => {});
 
     const admitted = this.core.admit(meta);
     if (admitted.coalesced) {
