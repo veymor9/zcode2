@@ -65,8 +65,9 @@ status endpoint.
 ## First run (zero-config bootstrap)
 
 The binary creates a working deployment on its first `gateway` start when no
-`config.yaml` exists next to it: the config itself, `ssl/`, `sessions/`, `data/` and
-`gateway-errors.log`. The generated config listens on **0.0.0.0:601**, uses the default
+`config.yaml` exists **next to the binary** (wherever you start it from): the config itself,
+`ssl/`, `sessions/`, `data/` and `gateway-errors.log`. If a plain fork `config.yaml`
+already exists without a `gateway:` section, that section is appended instead of failing. The generated config listens on **0.0.0.0:601**, uses the default
 SOCKS5 egress, and carries a **freshly generated bearer token** (printed once). Drop
 `ssl/fullchain.pem` + `ssl/privkey.pem` into `ssl/` and TLS turns on automatically; drop
 one `sessions/<name>.json` per account into `sessions/` and each is imported at startup.

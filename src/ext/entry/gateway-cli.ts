@@ -16,7 +16,7 @@ import { oauthLogin } from "../accounts/login.js";
 import { AccountPool } from "../accounts/pool.js";
 import { startGatewayApp } from "../gateway/app.js";
 import { getProvider } from "../../provider/providers.js";
-import { bootstrapFirstRun } from "../bootstrap/first-run.js";
+import { appendGatewaySection, binaryDir, bootstrapFirstRun } from "../bootstrap/first-run.js";
 import type { GatewayDashboard } from "../tui/dashboard.js";
 
 export interface GatewayCliResult {
@@ -99,6 +99,15 @@ async function readGatewaySection(configPath: string): Promise<unknown> {
   const { parse } = await import("yaml");
   const doc = parse(readFileSync(configPath, "utf8")) as Record<string, unknown> | null;
   return doc?.["gateway"];
+}
+
+async function configHasGatewaySection(configPath: string): Promise<boolean> {
+  try {
+    const raw = await readGatewaySection(configPath);
+    return raw !== undefined && raw !== null;
+  } catch {
+    return false;
+  }
 }
 
 function expandHome(p: string): string {
@@ -284,6 +293,16 @@ async function runAccountsCli(args: string[]): Promise<void> {
   }
 }
 
+const GATEWAY_USAGE = `usage:
+  zcode-proxy gateway [config.yaml]      start the gateway (headless)
+  zcode-proxy gateway --tui [config.yaml]   same, with the live dashboard
+  zcode-proxy gateway --no-tui              force the dashboard off (TTY default: on)
+
+  With no config path the gateway uses config.yaml NEXT TO THE BINARY. On the
+  first run it creates that file plus ssl/, sessions/, data/ and
+  gateway-errors.log; if an existing fork config.yaml has no gateway: section,
+  one is appended.`;
+
 export async function runGatewayCli(args: string[]): Promise<void> {
   // `gateway accounts …` manages the per-account store without starting a
   // listener, so an operator can onboard account 2..N after logging in.
@@ -296,22 +315,46 @@ export async function runGatewayCli(args: string[]): Promise<void> {
     }
     return;
   }
-  let configPath = args.find((a) => !a.startsWith("--")) ?? process.env.ZCODE_PROXY_CONFIG;
-
-  // First run: no config -> create the working layout next to the binary
-  // (config.yaml, ssl/, sessions/, data/, gateway-errors.log) with defaults.
-  if (!configPath && !existsSync("config.yaml")) {
-    const boot = bootstrapFirstRun();
-    configPath = boot.configPath;
-    console.log(`[gateway] first run: created ${boot.configPath}`);
-    console.log(`[gateway] folders: ssl/ sessions/ data/ next to ${boot.configPath}`);
-    if (boot.token) {
-      console.log(`[gateway] default bearer token (Authorization: Bearer):`);
-      console.log(`  ${boot.token}`);
-      console.log(`[gateway] add ssl/fullchain.pem + ssl/privkey.pem and drop one sessions/<name>.json per account`);
-    }
+  if (args.includes("-h") || args.includes("--help")) {
+    console.log(GATEWAY_USAGE);
+    return;
   }
-  configPath ??= "config.yaml";
+  // Ignore flag values: `-h`/`--help` are handled above and every other flag
+  // is a switch, so a leading dash never becomes a file path.
+  const positionalPath = args.find((a) => !a.startsWith("-"));
+  const explicit = positionalPath ?? process.env.ZCODE_PROXY_CONFIG;
+  const besideBinary = join(binaryDir(), "config.yaml");
+
+  // No explicit path: the deployment lives next to the binary, not in the cwd.
+  // `cd /tmp && /opt/gw/zcode-proxy gateway` must find /opt/gw/config.yaml.
+  let configPath = explicit ? resolve(explicit) : besideBinary;
+
+  try {
+    if (!existsSync(configPath)) {
+      if (explicit) {
+        throw new Error(`config file not found: ${configPath}\n(the path is used as given; omit it to use config.yaml next to the binary)`);
+      }
+      const boot = bootstrapFirstRun();
+      configPath = boot.configPath;
+      console.log(`[gateway] first run: created ${boot.configPath}`);
+      console.log(`[gateway] folders: ssl/ sessions/ data/ next to ${boot.configPath}`);
+      if (boot.token) {
+        console.log(`[gateway] default bearer token (Authorization: Bearer):`);
+        console.log(`  ${boot.token}`);
+      }
+      console.log(`[gateway] add ssl/fullchain.pem + ssl/privkey.pem and drop one sessions/<name>.json per account`);
+    } else if (explicit === undefined && !(await configHasGatewaySection(configPath))) {
+      // The fork's own config.yaml exists but predates the gateway: add the
+      // gateway block instead of failing with a message about a missing section.
+      const { token } = await appendGatewaySection(configPath);
+      console.log(`[gateway] added the gateway: section to the existing ${configPath}`);
+      console.log(`[gateway] default bearer token (Authorization: Bearer):`);
+      console.log(`  ${token}`);
+    }
+  } catch (err) {
+    process.stderr.write(`zcode-proxy gateway: ${(err as Error).message}\n`);
+    process.exit(1);
+  }
   // Error/warning log next to the binary (best effort, never fatal).
   installErrorLog(resolve(dirname(configPath), "gateway-errors.log"));
   const withTui = args.includes("--tui") || (!args.includes("--no-tui") && Boolean(process.stdout.isTTY));

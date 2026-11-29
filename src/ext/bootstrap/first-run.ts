@@ -12,6 +12,10 @@
  *
  * The default bearer token is generated with the platform CSPRNG; it is
  * printed once at creation so the operator can hand it to CCD.
+ *
+ * The created layout always sits next to the binary, no matter which folder
+ * the process was started from — `cd /tmp && /opt/gw/zcode-proxy gateway` must
+ * still find/create `/opt/gw/config.yaml`.
  */
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -128,11 +132,44 @@ export function bootstrapFirstRun(baseDir: string = binaryDir()): BootstrapResul
   if (existsSync(configPath)) {
     return { configPath, created: false, dirs: [] };
   }
-  const dirs = ["ssl", "sessions", "data"].map((d) => join(root, d));
+  const token = writeBootstrapLayout(root, configPath);
+  return { configPath, created: true, token, dirs: layoutDirs(root) };
+}
+
+function layoutDirs(root: string): string[] {
+  return ["ssl", "sessions", "data"].map((d) => join(root, d));
+}
+
+function writeBootstrapLayout(root: string, configPath: string): string {
+  const dirs = layoutDirs(root);
   for (const d of dirs) mkdirSync(d, { recursive: true, mode: 0o700 });
   const token = defaultToken();
   writeFileSync(configPath, defaultGatewayConfigYaml(token), { mode: 0o600 });
   const logFile = join(root, "gateway-errors.log");
   if (!existsSync(logFile)) writeFileSync(logFile, "", { mode: 0o600 });
-  return { configPath, created: true, token, dirs };
+  return token;
+}
+
+/**
+ * The gateway section is appended to a config that already exists (e.g. the
+ * fork's own config.yaml): keep every existing key and add a working
+ * `gateway:` block. Returns the generated token so the caller can print it.
+ */
+export async function appendGatewaySection(configPath: string): Promise<{ token: string }> {
+  const root = dirname(resolve(configPath));
+  for (const d of layoutDirs(root)) mkdirSync(d, { recursive: true, mode: 0o700 });
+  const logFile = join(root, "gateway-errors.log");
+  if (!existsSync(logFile)) writeFileSync(logFile, "", { mode: 0o600 });
+  const token = defaultToken();
+  const { readFileSync } = await import("node:fs");
+  const existing = readFileSync(configPath, "utf8");
+  const generated = defaultGatewayConfigYaml(token);
+  const block = generated.slice(generated.indexOf("gateway:"));
+  const sep = existing.endsWith("\n") ? "\n" : "\n\n";
+  writeFileSync(
+    configPath,
+    `${existing}${sep}# ── Gateway (added automatically on first \`gateway\` start) ──\n${block}`,
+    { mode: 0o600 },
+  );
+  return { token };
 }

@@ -64,3 +64,25 @@ function parseYaml(text: string): unknown {
   const { parse } = require("yaml") as typeof import("yaml");
   return (parse(text) as Record<string, unknown>)["gateway"];
 }
+
+describe("appendGatewaySection (existing fork config)", () => {
+  it("keeps every existing key and appends a working gateway block", async () => {
+    const { appendGatewaySection } = await import("./first-run.js");
+    const d = dir();
+    const cfg = join(d, "config.yaml");
+    writeFileSync(cfg, 'server:\n  port: 8080\nprovider: zai\n');
+    const { token } = await appendGatewaySection(cfg);
+    const text = readFileSync(cfg, "utf8");
+    expect(text.startsWith('server:\n  port: 8080\nprovider: zai\n')).toBe(true);
+    expect(text).toContain("gateway:");
+    expect(text).toContain(token);
+    // The appended document still parses and carries the gateway defaults.
+    const parsed = parseGatewayConfig(parseYaml(text));
+    expect(parsed.enabled).toBe(true);
+    expect(parsed.server.port).toBe(601);
+    // The adjacent folders exist.
+    for (const name of ["ssl", "sessions", "data", "gateway-errors.log"]) {
+      expect(existsSync(join(d, name))).toBe(true);
+    }
+  });
+});
