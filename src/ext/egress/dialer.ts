@@ -100,7 +100,7 @@ export function createDialer(cfg: DialerConfig): Dialer {
     // Reuse a live pooled socket for the same origin.
     for (let i = pool.length - 1; i >= 0; i--) {
       const e = pool[i]!;
-      if (e.key === key && e.alive) {
+      if (e.key === key && e.alive && !e.socket.destroyed && !e.socket.readableEnded) {
         pool.splice(i, 1);
         return { socket: e.socket, reused: true };
       }
@@ -119,10 +119,24 @@ export function createDialer(cfg: DialerConfig): Dialer {
     return { socket, reused: false };
   }
 
+  function dropFromPool(socket: Socket | TLSSocket): void {
+    for (let i = pool.length - 1; i >= 0; i--) {
+      if (pool[i]!.socket === socket) pool.splice(i, 1);
+    }
+  }
+
+  const watched = new WeakSet<Socket | TLSSocket>();
   function release(key: string, socket: Socket | TLSSocket, alive: boolean): void {
     if (maxIdle === 0 || !alive) {
       socket.destroy();
       return;
+    }
+    // An idle pooled socket may die (upstream idle timeout). One listener per
+    // socket drops it from the pool so the next lookup never picks a dead one.
+    if (!watched.has(socket)) {
+      watched.add(socket);
+      socket.once("close", () => dropFromPool(socket));
+      socket.once("end", () => dropFromPool(socket));
     }
     pool.push({ key, socket, lastUsedAt: Date.now(), alive: true });
     if (pool.length > maxIdle) {
@@ -186,7 +200,12 @@ export function createDialer(cfg: DialerConfig): Dialer {
 
         const rest = buf.subarray(idx + 4);
         const closeDelimited = !hdrs.has("content-length") && !/chunked/i.test(hdrs.get("transfer-encoding") ?? "");
-        const stream = makeBodyStream(socket, rest, hdrs, closeDelimited, () => release(key, socket, true));
+        // Only return the socket to the keep-alive pool when both sides agreed
+        // the connection survives this response. An upstream `connection: close`
+        // (or a close-delimited body, which ends with the socket) marks it dead.
+        const connHdr = (hdrs.get("connection") ?? "").toLowerCase();
+        const reusable = !closeDelimited && connHdr !== "close" && !socket.destroyed && !socket.readableEnded;
+        const stream = makeBodyStream(socket, rest, hdrs, closeDelimited, () => release(key, socket, reusable));
         resolve({ status: Number(m[1]), statusText: m[2] ?? "", headers: hdrs, body: stream, socket });
       }
       timer = setTimeout(() => finish(new Error("dialer: timeout waiting for response headers")), timeoutMs);

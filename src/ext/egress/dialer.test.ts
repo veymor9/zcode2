@@ -99,4 +99,46 @@ describe("dialer.fetch through SOCKS5 (T-04, F-01)", () => {
     // No request reached the upstream at all.
     expect(upstream.requests.length).toBe(0);
   });
+
+  it("does not pool a connection the upstream said it would close", async () => {
+    // Regression: a `connection: close` response used to be released into the
+    // keep-alive pool; the next request then reused a dying socket and failed
+    // with "connection closed before response".
+    const { createServer } = await import("node:http");
+    const sockets = new Set<import("node:net").Socket>();
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json", connection: "close" });
+      res.end('{"ok":true}');
+    });
+    server.on("connection", (s) => {
+      sockets.add(s);
+      s.on("close", () => sockets.delete(s));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    const upstreamPort = (server.address() as import("node:net").AddressInfo).port;
+    live.push({
+      close: async () => {
+        for (const s of sockets) s.destroy();
+        await new Promise<void>((r) => server.close(() => r()));
+      },
+    });
+
+    const proxy = await startMockSocks5();
+    const dialer = createDialer({ proxyHost: "127.0.0.1", proxyPort: proxy.port, targetHost: "unused", targetPort: 0 });
+    live.push(dialer as unknown as { close(): void }, proxy);
+
+    const url = `http://127.0.0.1:${upstreamPort}/`;
+    const first = await dialer.fetch(url, { method: "POST", body: "{}" });
+    expect(await text(first)).toBe('{"ok":true}');
+    // Give the upstream's FIN a moment to reach the client socket.
+    await new Promise((r) => setTimeout(r, 50));
+
+    const second = await dialer.fetch(url, { method: "POST", body: "{}" });
+    expect(second.status).toBe(200);
+    expect(await text(second)).toBe('{"ok":true}');
+
+    // Poisoned-pool symptom check: the second request needed a fresh tunnel.
+    const connects = proxy.records.filter((r) => r.stage === "connect");
+    expect(connects.length).toBe(2);
+  });
 });
