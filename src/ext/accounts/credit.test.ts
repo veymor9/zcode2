@@ -8,6 +8,7 @@ import {
   parseQuotaBody,
   rankByCredit,
   isExhausted,
+  scrapeCredits,
   QuotaRefresher,
   type CreditSnapshot,
   type TimerHandle,
@@ -213,5 +214,52 @@ describe("quota refresher", () => {
     expect(fired).not.toBeNull();
     r.stop();
     expect(cleared).toBe(true);
+  });
+});
+
+describe("scrapeCredits auth (fork parity)", () => {
+  it("sends the raw two-part credential, not a Bearer token", async () => {
+    let sent: Record<string, string> = {};
+    const snap = await scrapeCredits(
+      { apiKey: "key-id", secret: "key-secret", provider: "zai" },
+      {
+        originFor: () => "https://api.z.ai",
+        fetchJson: async (_url, headers) => {
+          sent = headers;
+          return { status: 200, body: { code: 0, data: { limits: [{ type: "TOKENS_LIMIT", number: 10, usage: 1 }] } } };
+        },
+      },
+    );
+    expect(sent["authorization"]).toBe("key-id.key-secret");
+    expect(snap.error).toBeUndefined();
+  });
+
+  it("reports an http error instead of throwing", async () => {
+    const snap = await scrapeCredits(
+      { accessToken: "t" },
+      { originFor: () => "https://api.z.ai", fetchJson: async () => ({ status: 401, body: null }) },
+    );
+    expect(snap.error).toBe("http 401");
+  });
+});
+
+describe("per-account egress storage (G-07)", () => {
+  it("stores, exposes and clears an account's own SOCKS5 URL", async () => {
+    const s = store();
+    const a = s.create("one");
+    await s.saveCredential(a.id, { accessToken: "t" });
+    const pool = new AccountPool({ store: s });
+    expect(pool.get(a.id)!.socks5).toBeUndefined();
+    s.setSocks5(a.id, "socks5h://192.168.7.7:905");
+    expect(pool.get(a.id)!.socks5).toBe("socks5h://192.168.7.7:905");
+    s.setSocks5(a.id, undefined);
+    expect(pool.get(a.id)!.socks5).toBeUndefined();
+  });
+
+  it("persists priority changes", () => {
+    const s = store();
+    const a = s.create("two");
+    s.setPriority(a.id, 9);
+    expect(s.get(a.id)!.priority).toBe(9);
   });
 });

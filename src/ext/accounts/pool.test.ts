@@ -50,7 +50,7 @@ describe("account pool (F-16 backend)", () => {
     const acc = pool.pickable()[0]!;
     const headers = await pool.headersFor(acc, "glm-5.3-flash");
     expect(headers["x-api-key"]).toBe("tok-a");
-    expect(headers["x-device-mid"]).toBe(a.deviceId);
+    expect(headers["X-Device-Mid"]).toBe(a.deviceId);
   });
 
   it("throws for an account with no credential", async () => {

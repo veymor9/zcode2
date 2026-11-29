@@ -390,6 +390,25 @@ export class AccountStore {
     atomicWriteFile(join(this.accountDir(id), "state.json"), JSON.stringify(state));
   }
 
+  /** Set (or clear) an account's own SOCKS5 egress. */
+  setSocks5(id: string, socks5: string | undefined): void {
+    const index = this.index();
+    const entry = index.accounts.find((a) => a.id === id);
+    if (!entry) throw new Error(`account store: no account ${id}`);
+    if (socks5) entry.socks5 = socks5;
+    else delete entry.socks5;
+    this.writeIndex(index);
+  }
+
+  /** Change an account's dispatch preference (higher wins when credit is unknown). */
+  setPriority(id: string, priority: number): void {
+    const index = this.index();
+    const entry = index.accounts.find((a) => a.id === id);
+    if (!entry) throw new Error(`account store: no account ${id}`);
+    entry.priority = priority;
+    this.writeIndex(index);
+  }
+
   setEnabled(id: string, enabled: boolean): void {
     const index = this.index();
     const entry = index.accounts.find((a) => a.id === id);

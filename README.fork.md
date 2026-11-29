@@ -45,7 +45,7 @@ status endpoint.
   (restart to change it).
 - **Multi-account** with a hard **per-account cap** (default 3) and a **FIFO queue**; balanced
   fill (2/2/2 before any account gets a third), cache **affinity** per conversation, and
-  failover before the first byte.
+  failover before the first byte. Each account can use its **own SOCKS5 egress** (G-07).
 - **SOCKS5-only egress** with remote DNS (hostname sent to the proxy), TLS verification through
   the tunnel, fail-closed, and a static guard that forbids any other socket creation in new code.
 - **Live stats**: last 50 and last 100 requests (count, total, queue wait, TTFB, error rate,
@@ -202,6 +202,38 @@ endpoint the official usage panel uses): on a **3-minute timer** and again once
 - The dashboard and `GET /gateway/status` show, per account: credit remaining / used share
   per window, plan level, live in-flight requests, total requests and waitlist state; plus
   queue depth, total requests and total in-flight across the gateway.
+
+## Logging in an account
+
+```bash
+# The comfortable forms (all identical):
+zcode-proxy gateway login <name> [--priority N] [--socks5 socks5h://host:port]
+zcode-proxy gateway auth  <name> [...]
+zcode-proxy gateway add   <name> [...]
+zcode-proxy gateway accounts add <name> [...]
+
+# Re-running `add <name>` for an existing account RE-LOGS IN: it replaces the
+# credential, rewrites sessions/<name>.json, and releases auth_failed/exhausted.
+```
+
+`--no-login` registers the name first; `gateway accounts import <name> <file>`
+attaches a credential later (accepts `{apiKey, secret}`, `{accessToken}`,
+`{jwt}` or the fork's `{ encrypted }` blob).
+
+### Per-account egress (G-07)
+
+The upstream rate-limits per exit IP, so each account can leave through its own
+SOCKS5 proxy:
+
+```bash
+zcode-proxy gateway accounts add alice --socks5 socks5h://192.168.7.7:904
+zcode-proxy gateway accounts add bob   --socks5 socks5h://192.168.7.7:905
+zcode-proxy gateway accounts socks5 alice socks5h://192.168.7.7:906   # change
+zcode-proxy gateway accounts socks5 alice --clear                     # back to the default
+```
+
+The dashboard shows `via <host:port>` on each account. Accounts without their
+own proxy use `gateway.egress.socks5`.
 
 ## Account names
 

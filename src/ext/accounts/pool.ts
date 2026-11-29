@@ -8,10 +8,17 @@ import { AccountRuntime } from "./runtime.js";
 import { buildAccountHeaders, type AccountIdentity } from "./identity.js";
 import type { StoredCredential } from "./types.js";
 import type { CreditSnapshot } from "./credit.js";
+import type { ProxyIdentity } from "../../config/types.js";
 
 export interface AccountPoolOptions {
   store: AccountStore;
   now?(): number;
+  /**
+   * The fork identity the upstream expects (app version, referer, X-Title,
+   * per-account device mid). Without it the headers are incomplete and the
+   * coding-plan gate answers 401.
+   */
+  proxyIdentity?: ProxyIdentity;
 }
 
 export interface PooledAccount {
@@ -24,11 +31,14 @@ export interface PooledAccount {
   priority: number;
   /** Latest credit snapshot, when the refresher has one. */
   credit?: CreditSnapshot;
+  /** Per-account SOCKS5 egress URL, when configured on the account. */
+  socks5?: string;
 }
 
 export class AccountPool {
   private readonly store: AccountStore;
   private readonly now: () => number;
+  private readonly proxyIdentity: ProxyIdentity;
   private runtimes = new Map<string, AccountRuntime>();
   private credits = new Map<string, CreditSnapshot>();
   private waiting = new Set<string>();
@@ -36,6 +46,7 @@ export class AccountPool {
   constructor(opts: AccountPoolOptions) {
     this.store = opts.store;
     this.now = opts.now ?? Date.now;
+    this.proxyIdentity = opts.proxyIdentity ?? { appVersion: "4.0.0", sourceTitle: "zcode-proxy", refererOrigin: "https://zcode.z.ai" };
   }
 
   /** (Re)load the account list from the store, preserving existing runtimes. */
@@ -55,6 +66,7 @@ export class AccountPool {
         label: entry.label,
         enabled: entry.enabled,
         priority: entry.priority ?? 0,
+        ...(entry.socks5 ? { socks5: entry.socks5 } : {}),
         ...(credit ? { credit } : {}),
       });
     }
@@ -125,7 +137,12 @@ export class AccountPool {
   /** Headers for a request served by `account` (throws when no credential). */
   async headersFor(account: PooledAccount, resolvedModel: string): Promise<Record<string, string>> {
     const cred: StoredCredential = await account.runtime.getCredential();
-    return buildAccountHeaders(cred, account.identity, resolvedModel);
+    return buildAccountHeaders({
+      credential: cred,
+      identity: account.identity,
+      resolvedModel,
+      proxyIdentity: { ...this.proxyIdentity, ...(account.identity.deviceId ? { deviceMid: account.identity.deviceId } : {}) },
+    });
   }
 
   /** Total requests across accounts (for readiness/stats). */

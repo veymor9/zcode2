@@ -57,24 +57,40 @@ export async function startGatewayApp(opts: GatewayAppOptions): Promise<GatewayA
   if (!config.egress) throw new Error("gateway: gateway.egress.socks5 is required — the gateway never dials directly (R-06)");
   if (!opts.pool && !opts.buildHeaders) throw new Error("gateway: provide an account pool or a header builder");
   validateSocks5Url(config.egress.socks5);
-  const { proxyHost, proxyPort } = parseSocks5Url(config.egress.socks5);
 
   const ca = config.egress.caFile ? (await import("node:fs")).readFileSync(config.egress.caFile) : undefined;
-  const dialer = createDialer({
-    proxyHost,
-    proxyPort,
-    targetHost: "unused", // overwritten per request by the dialer
-    targetPort: 0,
-    ...(ca ? { ca } : {}),
-  });
+  const makeDialer = (url: string): Dialer => {
+    const p = parseSocks5Url(url);
+    return createDialer({
+      proxyHost: p.proxyHost,
+      proxyPort: p.proxyPort,
+      targetHost: "unused", // overwritten per request by the dialer
+      targetPort: 0,
+      ...(ca ? { ca } : {}),
+    });
+  };
+  const dialer = makeDialer(config.egress.socks5);
+  // Per-account egress (G-07): one dialer per distinct SOCKS5 URL, so an
+  // account can leave through its own exit IP. The default dialer is shared.
+  const dialers = new Map<string, Dialer>([[config.egress.socks5, dialer]]);
+  const dialerFor = (socks5: string | undefined): Dialer => {
+    if (!socks5 || socks5 === config.egress!.socks5) return dialer;
+    let d = dialers.get(socks5);
+    if (!d) {
+      validateSocks5Url(socks5);
+      d = makeDialer(socks5);
+      dialers.set(socks5, d);
+    }
+    return d;
+  };
 
   const aliases = compileAliasTable(config.models);
   const statsRing = new StatsRing({ windows: config.stats.windows, ringSize: config.stats.ringSize });
   const startedAt = Date.now();
 
   /** One upstream call with fully built headers; the shared transport. */
-  const callUpstream = async (body: string | Buffer, headers: Record<string, string>, signal?: AbortSignal) => {
-    const res = await dialer.fetch(`${opts.upstreamBaseUrl.replace(/\/+$/, "")}/v1/messages`, {
+  const callUpstream = async (body: string | Buffer, headers: Record<string, string>, signal?: AbortSignal, via: Dialer = dialer) => {
+    const res = await via.fetch(`${opts.upstreamBaseUrl.replace(/\/+$/, "")}/v1/messages`, {
       method: "POST",
       headers: { ...headers, "content-type": "application/json" },
       body,
@@ -121,8 +137,8 @@ export async function startGatewayApp(opts: GatewayAppOptions): Promise<GatewayA
           },
         };
       },
-      send: async ({ body, headers, signal }) => {
-        const upstream = await callUpstream(body, headers, signal);
+      send: async ({ account, body, headers, signal }) => {
+        const upstream = await callUpstream(body, headers, signal, dialerFor(account.socks5));
         return { status: upstream.status, headers: upstream.headers, body: upstream.body };
       },
       onComplete: (rec) => {
@@ -184,7 +200,7 @@ export async function startGatewayApp(opts: GatewayAppOptions): Promise<GatewayA
         const snap: CreditSnapshot = await scrapeCredits(cred, {
           originFor: () => origin,
           fetchJson: async (url, headers) => {
-            const res = await dialer.fetch(url, { method: "GET", headers });
+            const res = await dialerFor(a.socks5).fetch(url, { method: "GET", headers });
             const text = await new Response(res.body).text();
             let body: unknown = null;
             try { body = JSON.parse(text); } catch { /* non-JSON */ }
@@ -313,7 +329,7 @@ export async function startGatewayApp(opts: GatewayAppOptions): Promise<GatewayA
     refreshCredits,
     close: async () => {
       refresher?.stop();
-      dialer.close();
+      for (const d of dialers.values()) d.close();
       await listener.close();
     },
   };

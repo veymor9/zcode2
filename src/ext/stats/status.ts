@@ -50,6 +50,8 @@ export interface GatewayStatus {
     /** Requests this account is handling right now. */
     inFlight: number;
     priority?: number;
+    /** Per-account egress host:port, when the account sets its own. */
+    egress?: string;
     credit?: AccountCreditView;
     stats?: AccountStats;
   }>;
@@ -121,6 +123,7 @@ export function buildStatus(input: StatusInputs): GatewayStatus {
       deviceIdShort: a.identity.deviceId.slice(0, 8),
       inFlight: input.inFlight?.get(a.identity.accountId) ?? 0,
       ...(a.priority !== 0 ? { priority: a.priority } : {}),
+      ...(a.socks5 ? { egress: a.socks5.replace(/^socks5h?:\/\//, "") } : {}),
       ...(a.credit ? { credit: creditView(a.credit) } : {}),
       ...(input.waiting?.has(a.identity.accountId) ? { credit: { ...(a.credit ? creditView(a.credit) : { at: now, windows: [] }), waiting: true } } : {}),
       ...(per ? { stats: per } : {}),

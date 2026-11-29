@@ -83,7 +83,36 @@ gateway:
 
 ---
 
-## ۲.۵) چند حساب، اعتبار و اولویت
+## ۲.۵) لاگین اکانت (چهار دستور معادل)
+
+```bash
+zcode-proxy gateway login <name>     # ✅ ساده‌ترین
+zcode-proxy gateway auth  <name>
+zcode-proxy gateway add   <name>
+zcode-proxy gateway accounts add <name>
+```
+
+اجرای دوبارهٔ `add <name>` روی نام موجود = **لاگین مجدد**: اعتبارنامهٔ جدید جای قدیمی را
+می‌گیرد، فایل سشن بازنویسی می‌شود، و اکانت از وضعیت `auth_failed`/`exhausted` آزاد می‌شود.
+بدون `--no-login` هر چهار دستور لاگین واقعی Z.AI را انجام می‌دهند.
+
+### پروکسی جدا برای هر اکانت (پاسخ به سؤال)
+
+بله، لازم است: سقف نرخ Z.AI به **IP خروجی** گره می‌خورد. اگر همهٔ اکانت‌ها از یک پروکسی
+بیرون بروند، عملاً یک IP مشترک دارند. پس برای هر اکانت یک پورت از رنج ۹۰۱–۹۰۹ بدهید:
+
+```bash
+zcode-proxy gateway accounts add ali --socks5 socks5h://192.168.7.7:901
+zcode-proxy gateway accounts add reza --socks5 socks5h://192.168.7.7:902
+# تغییر بعدی:
+zcode-proxy gateway accounts socks5 ali socks5h://192.168.7.7:905
+zcode-proxy gateway accounts socks5 ali --clear
+```
+
+داشبورد برای هر اکانت `via <host:port>` نشان می‌دهد. اکانت بدون پروکسی اختصاصی از
+`gateway.egress.socks5` استفاده می‌کند.
+
+## ۲.۶) چند حساب، اعتبار و اولویت
 
 ```bash
 # افزودن اکانت با نام (لاگین خودکار + ساخت sessions/<name>.json)

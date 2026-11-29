@@ -152,8 +152,14 @@ export interface ScrapeDeps {
 /** Scrape one account's credit through the dialer. Never throws. */
 export async function scrapeCredits(cred: StoredCredential, deps: ScrapeDeps): Promise<CreditSnapshot> {
   const now = (deps.now ?? Date.now)();
-  const token = cred.jwt ?? cred.accessToken;
-  if (!token) return { at: now, windows: [], exhausted: false, error: "credential has no token" };
+  // The coding-plan monitor plane takes the RAW credential string in
+  // `authorization` (no "Bearer " prefix) — exactly what the fork's quota
+  // panel sends via `credentialString(cred)`. A bare `Bearer <token>` is
+  // rejected, which is why every account showed `credit err`.
+  const raw = typeof cred["apiKey"] === "string"
+    ? (typeof cred["secret"] === "string" && cred["secret"] ? `${cred["apiKey"]}.${cred["secret"]}` : cred["apiKey"])
+    : (cred.accessToken ?? cred.jwt);
+  if (!raw) return { at: now, windows: [], exhausted: false, error: "credential has no token" };
   let origin: string;
   try {
     origin = deps.originFor(cred);
@@ -162,7 +168,9 @@ export async function scrapeCredits(cred: StoredCredential, deps: ScrapeDeps): P
   }
   try {
     const res = await deps.fetchJson(`${origin.replace(/\/+$/, "")}/api/monitor/usage/quota/limit`, {
-      authorization: `Bearer ${token}`,
+      authorization: raw,
+      // The panel's own headers, so the request is indistinguishable from it.
+      "user-agent": "ZCode/4.0.0 ai-sdk/anthropic/3.0.81",
       accept: "application/json",
     });
     if (res.status < 200 || res.status >= 300) {

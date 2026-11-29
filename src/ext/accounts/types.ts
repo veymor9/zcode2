@@ -28,6 +28,13 @@ export interface AccountIndexEntry {
   deviceId: string;
   /** Dispatch preference when quota is unknown: higher wins (default 0). */
   priority?: number;
+  /**
+   * Per-account SOCKS5 egress URL (`socks5h://host:port`). When absent the
+   * account uses `gateway.egress.socks5`. Different upstream rate-limit
+   * buckets often key on the exit IP, so one proxy per account is the normal
+   * way to spread load.
+   */
+  socks5?: string;
 }
 
 export interface AccountIndex {

@@ -20,7 +20,7 @@ Updated at G12 (MASTER_PROMPT §9.2). Status values: **done** (evidence resolves
 | F-13 | Use CCD headers | G9 | classify + `SECURITY.md`; header forwarding matrix in `upstream`/app | done (catalogue UNVERIFIED until capture) |
 | F-14 | CAPTCHA investigation | G1 | `docs/research/RQ-09-captcha.md`; gateway never calls it (guard test excludes ext) | done (report only, per PO) |
 | F-15 | Per-account session/device store | G5 | `store.test.ts` (atomic, 0600/0700, lock, migration, crash) | done |
-| F-16 | Multi-account + per-account device id | G5 | `store.test.ts`, `pool.test.ts`, `identity.test.ts` | done (TUI actions G8-6) |
+| F-16 | Multi-account + per-account device id | G5 | `store.test.ts`, `pool.test.ts`, `identity.test.ts`, `headers-parity.test.ts` | done (re-login + per-account egress added 2026-11-29) |
 | F-17 | Balanced fill | G6 | `scheduler.test.ts` (2/2/2, 3/2/2, 3/3/3), `app-pool.test.ts` | done |
 | F-18 | Ledger + cache affinity | G6 | `scheduler.test.ts` affinity (stay, bounded wait, migrate, stale), `classify` TTL | done |
 | F-19 | Failover on exhaustion/auth/errors | G6 | `scheduler.test.ts` requeue+exclude, `adapter.test.ts` 429→other account's 200, single-account 429 passthrough, `classifyStatus` | done (live CCD run = PO) |

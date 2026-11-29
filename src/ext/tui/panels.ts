@@ -30,6 +30,7 @@ export interface GatewayView {
     inFlight: number;
     deviceIdShort: string;
     priority?: number;
+    egress?: string;
     credit?: {
       remaining?: number;
       usedRatio?: number;
@@ -138,7 +139,8 @@ export function buildAccountsPanel(v: GatewayView): GatewayPanel {
     const marker = sel ? "▸" : " ";
     const color = stateColor(a.state);
     const prio = a.priority !== undefined && a.priority !== 0 ? ` ${SGR.dim}p${a.priority}${SGR.reset}` : "";
-    const body = `${marker} ${a.label} ${SGR.dim}(${a.deviceIdShort})${SGR.reset}${prio} ${color}${a.state}${SGR.reset} · ${SGR.cyan}${a.inFlight}${SGR.reset}/${v.perAccountCap} live · ${a.requests} req · ${creditText(a.credit)}`;
+    const egress = a.egress ? ` ${SGR.dim}via ${a.egress}${SGR.reset}` : "";
+    const body = `${marker} ${a.label} ${SGR.dim}(${a.deviceIdShort})${SGR.reset}${prio} ${color}${a.state}${SGR.reset} · ${SGR.cyan}${a.inFlight}${SGR.reset}/${v.perAccountCap} live · ${a.requests} req${egress} · ${creditText(a.credit)}`;
     lines.push({ text: sel ? `${SGR.sel}${body}${SGR.reset}` : body, accountId: a.id });
   }
   if (v.accounts.length === 0) lines.push({ text: `${SGR.dim}no accounts — press a to add${SGR.reset}` });

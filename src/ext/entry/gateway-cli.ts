@@ -10,7 +10,7 @@ import { loadConfig } from "../../config/loader.js";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { parseGatewayConfig } from "../config/gateway-config.js";
+import { parseGatewayConfig, validateSocks5Url } from "../config/gateway-config.js";
 import { AccountStore, decryptJson, validAccountName } from "../accounts/store.js";
 import { oauthLogin } from "../accounts/login.js";
 import { AccountPool } from "../accounts/pool.js";
@@ -51,7 +51,9 @@ export async function startFromConfig(configPath: string, opts: { readyFile?: st
       console.log(`[gateway] imported the existing single-account store as account 1`);
     }
   }
-  const pool = new AccountPool({ store });
+  // The fork identity the upstream gate expects (app version, referer, title,
+  // per-account device mid). Built from the same config the fork's proxy uses.
+  const pool = new AccountPool({ store, proxyIdentity: cfg.identity });
   const provider = getProvider(cfg.provider);
   const app = await startGatewayApp({
     config: gw,
@@ -110,6 +112,10 @@ async function configHasGatewaySection(configPath: string): Promise<boolean> {
   }
 }
 
+function noLoginFlag(args: string[]): boolean {
+  return args.includes("--no-login");
+}
+
 function expandHome(p: string): string {
   return p.startsWith("~") ? join(homedir(), p.slice(1)) : p;
 }
@@ -147,7 +153,8 @@ export function applyAutoTls(gw: ReturnType<typeof parseGatewayConfig>, configPa
 
 const ACCOUNTS_USAGE = `usage:
   zcode-proxy gateway accounts list [config.yaml]
-  zcode-proxy gateway accounts add <name> [--priority N] [--no-login] [config.yaml]
+  zcode-proxy gateway accounts add <name> [--priority N] [--socks5 URL] [--no-login] [config.yaml]
+  zcode-proxy gateway accounts socks5 <name|id> [<socks5h://host:port>|--clear]
   zcode-proxy gateway accounts import <name|id> <credentials.json> [config.yaml]
   zcode-proxy gateway accounts release <name|id> [config.yaml]
   zcode-proxy gateway accounts enable|disable <name|id> [config.yaml]
@@ -182,10 +189,16 @@ async function readCredentialBlob(path: string): Promise<Record<string, unknown>
     // under that same seed; a mismatch fails here with a clear message.
     return await decryptJson<Record<string, unknown>>(raw["encrypted"]);
   }
-  if (typeof raw["accessToken"] === "string" || typeof raw["jwt"] === "string") {
+  if (
+    typeof raw["accessToken"] === "string" ||
+    typeof raw["jwt"] === "string" ||
+    // Two-part Z.AI keys (`apiKey` + `secret`) are what the OAuth resolver
+    // returns and what the signer needs; accept them as-is.
+    (typeof raw["apiKey"] === "string" && raw["apiKey"].length > 0)
+  ) {
     return raw;
   }
-  throw new Error(`${path}: not a credential (expected accessToken/jwt or an encrypted blob)`);
+  throw new Error(`${path}: not a credential (expected apiKey/accessToken/jwt or an encrypted blob)`);
 }
 
 async function runAccountsCli(args: string[]): Promise<void> {
@@ -195,7 +208,18 @@ async function runAccountsCli(args: string[]): Promise<void> {
     return;
   }
   // Positional config path may follow the arguments; default as usual.
-  const positional = args.slice(1).filter((a) => !a.startsWith("--"));
+  // Positionals exclude flag VALUES too: `--socks5 socks5h://…` must not turn
+  // the URL into a positional (or the account name).
+  const VALUE_FLAGS = new Set(["--priority", "--socks5"]);
+  const positional: string[] = [];
+  for (let i = 1; i < args.length; i++) {
+    const a = args[i]!;
+    if (a.startsWith("--")) {
+      if (!a.includes("=") && VALUE_FLAGS.has(a)) i++; // skip the value
+      continue;
+    }
+    positional.push(a);
+  }
   const configPath = positional.at(-1)?.endsWith(".yaml") || positional.at(-1)?.endsWith(".yml")
     ? positional.pop()!
     : process.env.ZCODE_PROXY_CONFIG ?? "config.yaml";
@@ -220,32 +244,61 @@ async function runAccountsCli(args: string[]): Promise<void> {
       const name = positional[0];
       if (!name) throw new Error("add needs a name");
       if (!validAccountName(name)) throw new Error(`invalid name "${name}" — use lowercase a-z, 0-9 and _ only (1-64 chars)`);
-      if (store.list().some((a) => a.label === name)) throw new Error(`an account named "${name}" already exists`);
+      const existing = store.list().find((a) => a.label === name);
+      if (existing && noLoginFlag(args)) throw new Error(`an account named "${name}" already exists`);
       const prioIdx = args.indexOf("--priority");
       const priority = prioIdx >= 0 ? Number(args[prioIdx + 1]) : undefined;
       if (prioIdx >= 0 && (!Number.isFinite(priority) || priority === undefined)) throw new Error("--priority needs a number");
-      const noLogin = args.includes("--no-login");
-      if (noLogin) {
+      // Per-account egress (G-07). Different exit IPs often sit in different
+      // upstream rate-limit buckets.
+      const socksIdx = args.indexOf("--socks5");
+      const socks5 = socksIdx >= 0 ? args[socksIdx + 1] : undefined;
+      if (socksIdx >= 0) {
+        if (!socks5) throw new Error("--socks5 needs a socks5h://host:port URL");
+        validateSocks5Url(socks5);
+      }
+      if (noLoginFlag(args)) {
         // Register the name now and attach a credential later with `import`.
         const created = store.create(name, priority !== undefined ? { priority } : {});
+        if (socks5) store.setSocks5(created.id, socks5);
         console.log(`created account "${name}" (id ${created.id}); no credential yet`);
         console.log(`attach one with: zcode-proxy gateway accounts import ${name} <credentials.json>`);
         return;
       }
-      // Log in first so a failed login leaves no half-created account.
-      console.log(`Logging in for account "${name}"…`);
+      // Log in first so a failed login leaves no half-created account. When
+      // the name exists this is a RE-LOGIN: the new credential replaces the
+      // old one, the session file is rewritten, and the account is released
+      // from auth_failed/exhausted so it can serve again (no restart).
+      console.log(existing ? `Re-logging in account "${name}"…` : `Logging in for account "${name}"…`);
       const provider = (process.env.ZCODE_GATEWAY_PROVIDER === "zai_cn" ? "zai_cn" : "zai") as "zai" | "zai_cn";
       const credential = await oauthLogin(provider);
-      const created = store.create(name, priority !== undefined ? { priority } : {});
-      await store.saveCredential(created.id, credential);
+      const target = existing ?? store.create(name, priority !== undefined ? { priority } : {});
+      if (existing && priority !== undefined) store.setPriority(existing.id, priority);
+      if (socks5) store.setSocks5(target.id, socks5);
+      await store.saveCredential(target.id, credential);
       // The session file the startup scanner reads (contains the encrypted blob only).
       const dir = sessionsDir(gw, configPath);
       const { mkdirSync } = await import("node:fs");
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const { saveSessionFile } = await import("../accounts/store.js");
       await saveSessionFile(join(dir, `${name}.json`), credential);
-      console.log(`created account "${name}" (id ${created.id})`);
+      const st = store.state(target.id);
+      if (st.state !== "active") {
+        store.saveState(target.id, { ...st, state: "active", reason: existing ? "relogin" : "new", changedAt: Date.now(), failures: 0, retryAt: undefined });
+      }
+      console.log(`${existing ? "updated" : "created"} account "${name}" (id ${target.id})`);
       console.log(`session file: ${join(dir, `${name}.json`)}`);
+      return;
+    }
+    case "socks5": {
+      const idOrLabel = positional[0];
+      if (!idOrLabel) throw new Error("socks5 needs a name or id");
+      const target = store.list().find((a) => a.id === idOrLabel) ?? store.list().find((a) => a.label === idOrLabel);
+      if (!target) throw new Error(`no account with id or name "${idOrLabel}"`);
+      const url = args.includes("--clear") ? undefined : positional[1];
+      if (url) validateSocks5Url(url);
+      store.setSocks5(target.id, url);
+      console.log(`${target.label}: egress ${url ?? "(gateway default)"}`);
       return;
     }
     case "release": {
@@ -304,6 +357,12 @@ const GATEWAY_USAGE = `usage:
   one is appended.`;
 
 export async function runGatewayCli(args: string[]): Promise<void> {
+  // Friendly aliases so `gateway login alice`, `gateway auth alice` and
+  // `gateway add alice` all do what `gateway accounts add alice` does.
+  // Without this they were swallowed as a config path ("config file not found").
+  if (args[0] === "login" || args[0] === "auth" || args[0] === "add") {
+    args = ["accounts", "add", ...args.slice(1)];
+  }
   // `gateway accounts …` manages the per-account store without starting a
   // listener, so an operator can onboard account 2..N after logging in.
   if (args[0] === "accounts") {

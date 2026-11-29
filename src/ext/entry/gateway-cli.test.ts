@@ -118,3 +118,54 @@ describe("gateway accounts CLI", () => {
     expect(out).toContain("gateway accounts list");
   });
 });
+
+describe("command aliases and per-account egress", () => {
+  it("`gateway login|auth|add <name>` reach the accounts CLI (--no-login)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gw-alias-"));
+    dirs.push(dir);
+    const cfgPath = writeConfig(dir, 1);
+    const { runGatewayCli } = await import("./gateway-cli.js");
+    const chunks: string[] = [];
+    const orig = console.log;
+    console.log = (...a: unknown[]) => { chunks.push(a.join(" ")); };
+    try {
+      await runGatewayCli(["login", "alice", "--no-login", cfgPath]);
+      await runGatewayCli(["add", "bob", "--no-login", cfgPath]);
+      await runGatewayCli(["auth", "carol", "--no-login", cfgPath]);
+    } finally {
+      console.log = orig;
+    }
+    const out = chunks.join("\n");
+    for (const n of ["alice", "bob", "carol"]) expect(out).toContain(`created account "${n}"`);
+    const { AccountStore } = await import("../accounts/store.js");
+    expect(new AccountStore({ root: join(dir, "accounts") }).list().map((a) => a.label).sort()).toEqual(["alice", "bob", "carol"]);
+  });
+
+  it("rejects an invalid --socks5 and stores a valid one", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gw-socks-"));
+    dirs.push(dir);
+    const cfgPath = writeConfig(dir, 1);
+    const { runGatewayCli } = await import("./gateway-cli.js");
+    const orig = console.log;
+    console.log = () => {};
+    try {
+      await runGatewayCli(["add", "dave", "--no-login", "--socks5", "socks5h://192.168.7.7:905", cfgPath]);
+    } finally {
+      console.log = orig;
+    }
+    const { AccountStore } = await import("../accounts/store.js");
+    const store = new AccountStore({ root: join(dir, "accounts") });
+    const dave = store.list().find((a) => a.label === "dave")!;
+    expect(dave.socks5).toBe("socks5h://192.168.7.7:905");
+    // The CLI is a process entry: an invalid egress exits non-zero. Assert it
+    // in a subprocess so the runner is not killed by the CLI's process.exit.
+    const { spawnSync } = await import("node:child_process");
+    const res = spawnSync(
+      process.execPath,
+      ["run", join(import.meta.dir, "../../index.ts"), "gateway", "accounts", "add", "eve", "--no-login", "--socks5", "http://x:1", cfgPath],
+      { encoding: "utf8", env: { ...process.env, ZCODE_PROXY_CREDENTIAL_SECRET: "s" }, timeout: 30_000 },
+    );
+    expect(res.status).not.toBe(0);
+    expect(res.stderr + res.stdout).toMatch(/socks5/);
+  });
+});

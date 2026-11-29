@@ -56,6 +56,7 @@ export function toView(status: GatewayStatus, recent: RequestRecord[]): GatewayV
       inFlight: a.inFlight,
       deviceIdShort: a.deviceIdShort,
       ...(a.priority !== undefined ? { priority: a.priority } : {}),
+      ...(a.egress ? { egress: a.egress } : {}),
       ...(a.credit ? { credit: a.credit } : {}),
     })),
     windows: status.windows,

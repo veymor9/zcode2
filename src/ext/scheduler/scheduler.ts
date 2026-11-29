@@ -55,6 +55,8 @@ export interface AccountSnapshot {
   creditUsedRatio?: number;
   /** Operator preference when credit is unknown (higher wins). */
   priority?: number;
+  /** Completed requests so far, used to balance when credit/priority tie. */
+  requests?: number;
 }
 
 export interface ChainRecord {
@@ -276,6 +278,11 @@ export class SchedulerCore {
       const ca = counts.get(a.id) ?? 0;
       const cb = counts.get(b.id) ?? 0;
       if (ca !== cb) return ca - cb;
+      // Without credit both tiers tie, so balance on lifetime requests before
+      // falling back to id — otherwise one account takes every request.
+      const ra = a.requests ?? 0;
+      const rb = b.requests ?? 0;
+      if (ra !== rb) return ra - rb;
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     });
     return free[0]!.id;

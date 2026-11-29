@@ -1,28 +1,82 @@
 import { describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
-import { buildAccountHeaders, rewriteMetadataUserId } from "./identity.js";
+import { buildAccountHeaders, rewriteMetadataUserId, toForkCredential } from "./identity.js";
 
 const hash = (s: string): string => createHash("sha256").update(s).digest("hex");
 const identity = { accountId: "acc1", deviceId: "dev-1111" };
+const proxyIdentity = { appVersion: "4.0.0", sourceTitle: "zcode-proxy", refererOrigin: "https://zcode.z.ai" };
 
 describe("buildAccountHeaders (ADR-004)", () => {
-  it("uses the credential token for both auth headers and the account device id", () => {
-    const h = buildAccountHeaders({ accessToken: "tok" }, identity, "glm-5.3-flash");
+  const build = (cred: Record<string, unknown>, model = "glm-5.3-flash") =>
+    buildAccountHeaders({ credential: cred, identity, resolvedModel: model, proxyIdentity });
+
+  it("sends the fork's full LLM header set, not just the auth pair", () => {
+    const h = build({ accessToken: "tok" });
     expect(h["x-api-key"]).toBe("tok");
     expect(h["authorization"]).toBe("Bearer tok");
-    expect(h["x-device-mid"]).toBe("dev-1111");
     expect(h["anthropic-version"]).toBe("2023-06-01");
     expect(h["x-target-model"]).toBe("glm-5.3-flash");
+    // Identity headers the coding-plan gate looks for.
+    expect(h["HTTP-Referer"]).toBe("https://zcode.z.ai");
+    expect(h["X-Title"]).toContain("zcode-proxy");
+    expect(h["X-ZCode-Agent"]).toBe("glm");
+    expect(h["User-Agent"]).toStartWith("ZCode/4.0.0 ai-sdk/anthropic/");
+    // Trace headers the signer and the gate require.
+    expect(h["x-request-id"]).toBeTruthy();
+    expect(h["x-session-id"]).toBeTruthy();
+    expect(h["x-zcode-trace-id"]).toBeTruthy();
+    expect(h["x-query-id"]).toBeTruthy();
+    // The account device mid rides on the identity object.
+    expect(h["X-Device-Mid"]).toBeUndefined(); // LLM plane never sends it unless deviceMid set
+  });
+
+  it("uses the account device id as X-Device-Mid when identity supplies one", () => {
+    const h = buildAccountHeaders({
+      credential: { accessToken: "t" },
+      identity,
+      resolvedModel: "m",
+      proxyIdentity: { ...proxyIdentity, deviceMid: "dev-1111" },
+    });
+    expect(h["X-Device-Mid"]).toBe("dev-1111");
   });
 
   it("prefers the start-plan JWT when present", () => {
-    const h = buildAccountHeaders({ accessToken: "api", jwt: "jwt-token" }, identity, "glm-5.3-flash");
-    expect(h["x-api-key"]).toBe("jwt-token");
+    const h = build({ accessToken: "api", jwt: "jwt-token" });
     expect(h["authorization"]).toBe("Bearer jwt-token");
+    expect(h["x-api-key"]).toBeUndefined();
+  });
+
+  it("uses the two-part apiKey.secret for coding-plan credentials", () => {
+    const h = build({ apiKey: "key", secret: "s3cr3t", provider: "zai" });
+    expect(h["x-api-key"]).toBe("key.s3cr3t");
+    expect(h["authorization"]).toBe("Bearer key.s3cr3t");
   });
 
   it("throws when the credential has no token", () => {
-    expect(() => buildAccountHeaders({}, identity, "m")).toThrow(/no token/);
+    expect(() => build({})).toThrow(/no token/);
+  });
+
+  it("lets the caller add signature headers", () => {
+    const h = buildAccountHeaders(
+      { credential: { apiKey: "k", secret: "s" }, identity, resolvedModel: "m", proxyIdentity },
+      { "x-client-sig": "sig", "x-client-ts": "1" },
+    );
+    expect(h["x-client-sig"]).toBe("sig");
+    expect(h["x-client-ts"]).toBe("1");
+  });
+});
+
+describe("toForkCredential", () => {
+  it("keeps a two-part key and the provider", () => {
+    expect(toForkCredential({ apiKey: "id", secret: "sec", provider: "zai_cn" })).toMatchObject({
+      apiKey: "id",
+      secret: "sec",
+      provider: "zai_cn",
+    });
+  });
+
+  it("folds a bare accessToken into apiKey", () => {
+    expect(toForkCredential({ accessToken: "tok" })).toMatchObject({ apiKey: "tok", provider: "zai" });
   });
 });
 

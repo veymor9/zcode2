@@ -157,6 +157,7 @@ export class SchedulerAdapter {
         eligible: a.enabled && a.runtime.eligible().eligible,
         inflight: 0, // the core's internal map counts slots
         priority: a.priority,
+        requests: a.runtime.current().totalRequests,
         ...(c && c.error === undefined
           ? {
               ...(c.remaining !== undefined ? { creditRemaining: c.remaining } : {}),
