@@ -109,6 +109,12 @@ describe("quota parsing", () => {
     expect(isExhausted(snap)).toBe(true);
   });
 
+  it("flags a successful envelope with no quota windows as an error", () => {
+    const snap = parseQuotaBody({ data: { limits: [] } }, 0);
+    expect(snap.error).toMatch(/no quota windows/);
+    expect(snap.exhausted).toBe(false);
+  });
+
   it("treats a failed envelope as an error and never as exhausted", () => {
     const snap = parseQuotaBody({ code: 500, msg: "boom" }, 0);
     expect(snap.error).toBeDefined();

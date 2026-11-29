@@ -82,6 +82,7 @@ export function parseQuotaBody(body: unknown, now: number): CreditSnapshot {
       ...(reset !== undefined ? { resetAt: reset < 1e12 ? reset * 1000 : reset } : {}),
     });
   }
+  const noData = windows.length === 0 ? "no quota windows in the response" : undefined;
   const withRemaining = windows.filter((w) => w.remaining !== undefined);
   const remaining = withRemaining.length > 0 ? withRemaining.reduce((n, w) => n + (w.remaining ?? 0), 0) : undefined;
   const ratios = windows
@@ -93,6 +94,7 @@ export function parseQuotaBody(body: unknown, now: number): CreditSnapshot {
     (usedRatio !== undefined && usedRatio >= 1);
   return {
     at: now,
+    ...(noData ? { error: noData } : {}),
     ...(typeof d.level === "string" && d.level.trim() !== "" ? { level: d.level.trim() } : {}),
     windows,
     ...(remaining !== undefined ? { remaining } : {}),
