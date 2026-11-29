@@ -34,3 +34,6 @@ src/proxy/captcha-worker-entry.bundle.js
 *.keystore
 *.jks
 *.p12
+
+# Gateway spike artifacts (self-signed certs, generated per run)
+scripts/ext/*.pem

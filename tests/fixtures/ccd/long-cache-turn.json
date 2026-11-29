@@ -1,0 +1,15 @@
+{
+  "description": "Sanitized turn requesting a 1-hour cache TTL at a breakpoint.",
+  "headers": {
+    "anthropic-version": "2023-06-01",
+    "content-type": "application/json",
+    "x-session-id": "sess-002"
+  },
+  "body": {
+    "model": "claude-opus-5-5",
+    "max_tokens": 8000,
+    "system": [{ "type": "text", "text": "You are Claude Code.", "cache_control": { "type": "ephemeral", "ttl": "1h" } }],
+    "tools": [{ "name": "Read" }],
+    "messages": [{ "role": "user", "content": "long session" }]
+  }
+}

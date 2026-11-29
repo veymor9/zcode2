@@ -1,0 +1,47 @@
+# systemd unit for the ZCode Gateway (fork).
+# Install to /etc/systemd/system/zcode-gateway.service
+#
+#   sudo useradd --system --home /opt/zcode-gateway --shell /sbin/nologin gateway
+#   sudo mkdir -p /opt/zcode-gateway /var/lib/zcode-gateway
+#   sudo cp zcode-gateway-linux-x64 /opt/zcode-gateway/gateway
+#   sudo cp config.yaml /etc/zcode-gateway/config.yaml
+#   sudo systemctl daemon-reload && sudo systemctl enable --now zcode-gateway
+#
+# Port 601 is privileged: CAP_NET_BIND_SERVICE is granted to the service binary
+# (AmbientCapabilities + CapabilityBoundingSet) instead of running as root.
+
+[Unit]
+Description=ZCode Anthropic-protocol gateway (fork)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gateway
+Group=gateway
+ExecStart=/opt/zcode-gateway/gateway serve /etc/zcode-gateway/config.yaml
+Restart=on-failure
+RestartSec=2
+
+# Bind 601 without root.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+
+# Filesystem hardening: the binary and config are read-only; only the account
+# store (gateway.accounts.root) is writable.
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/zcode-gateway
+StateDirectory=zcode-gateway
+PrivateTmp=true
+
+# Many concurrent long streams.
+LimitNOFILE=65536
+
+# Secrets: put ZCODE_PROXY_CREDENTIAL_SECRET and ZCODE_GATEWAY_TOKEN here.
+# Mode 0600, owned by gateway. EnvironmentFile is optional.
+# EnvironmentFile=-/etc/zcode-gateway/env
+
+[Install]
+WantedBy=multi-user.target
