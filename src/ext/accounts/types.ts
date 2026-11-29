@@ -26,6 +26,8 @@ export interface AccountIndexEntry {
   solo: boolean;
   createdAt: number;
   deviceId: string;
+  /** Dispatch preference when quota is unknown: higher wins (default 0). */
+  priority?: number;
 }
 
 export interface AccountIndex {

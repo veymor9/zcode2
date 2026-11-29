@@ -7,6 +7,7 @@ import { AccountStore } from "./store.js";
 import { AccountRuntime } from "./runtime.js";
 import { buildAccountHeaders, type AccountIdentity } from "./identity.js";
 import type { StoredCredential } from "./types.js";
+import type { CreditSnapshot } from "./credit.js";
 
 export interface AccountPoolOptions {
   store: AccountStore;
@@ -16,13 +17,21 @@ export interface AccountPoolOptions {
 export interface PooledAccount {
   runtime: AccountRuntime;
   identity: AccountIdentity;
+  /** Operator-facing account name (the store label). */
+  label: string;
   enabled: boolean;
+  /** Operator-set preference used when credit is unknown (higher wins). */
+  priority: number;
+  /** Latest credit snapshot, when the refresher has one. */
+  credit?: CreditSnapshot;
 }
 
 export class AccountPool {
   private readonly store: AccountStore;
   private readonly now: () => number;
   private runtimes = new Map<string, AccountRuntime>();
+  private credits = new Map<string, CreditSnapshot>();
+  private waiting = new Set<string>();
 
   constructor(opts: AccountPoolOptions) {
     this.store = opts.store;
@@ -39,19 +48,74 @@ export class AccountPool {
         rt = new AccountRuntime({ id: entry.id, store: this.store, now: this.now });
       }
       next.set(entry.id, rt);
+      const credit = this.credits.get(entry.id);
       out.push({
         runtime: rt,
         identity: { accountId: entry.id, deviceId: entry.deviceId },
+        label: entry.label,
         enabled: entry.enabled,
+        priority: entry.priority ?? 0,
+        ...(credit ? { credit } : {}),
       });
     }
     this.runtimes = next;
     return out;
   }
 
-  /** Order-honouring pick over eligible accounts, optionally excluding ids. */
+  /**
+   * Eligible accounts in store order, optionally excluding ids. Accounts on
+   * the exhaustion waitlist (see `parkExhausted`) are filtered out until a
+   * human re-enables them or a later scrape shows credit again.
+   */
   pickable(exclude: Set<string> = new Set()): PooledAccount[] {
-    return this.refresh().filter((a) => a.enabled && !exclude.has(a.identity.accountId) && a.runtime.eligible().eligible);
+    return this.refresh().filter(
+      (a) =>
+        a.enabled &&
+        !exclude.has(a.identity.accountId) &&
+        !this.waiting.has(a.identity.accountId) &&
+        a.runtime.eligible().eligible,
+    );
+  }
+
+  /** Record a fresh credit snapshot for an account. */
+  setCredit(accountId: string, snapshot: CreditSnapshot): void {
+    this.credits.set(accountId, snapshot);
+    // Credit came back: leave the waitlist automatically.
+    if (!snapshot.error && !snapshot.exhausted && this.waiting.delete(accountId)) {
+      this.store.saveState(accountId, { ...this.store.state(accountId), state: "active", reason: "credit_recovered", changedAt: this.now(), failures: 0, retryAt: undefined });
+      this.runtimes.get(accountId)?.reloadState();
+    }
+  }
+
+  creditFor(accountId: string): CreditSnapshot | undefined {
+    return this.credits.get(accountId);
+  }
+
+  /**
+   * Park an account that ran out of credit. It leaves rotation until a human
+   * re-enables it (`releaseWaitlist`) or a later scrape sees credit again.
+   */
+  parkExhausted(accountId: string, reason = "credit_exhausted"): void {
+    this.waiting.add(accountId);
+    this.store.saveState(accountId, {
+      ...this.store.state(accountId),
+      state: "exhausted",
+      reason,
+      changedAt: this.now(),
+      retryAt: undefined,
+    });
+    this.runtimes.get(accountId)?.reloadState();
+  }
+
+  /** Human confirmation: put a parked account back into rotation. */
+  releaseWaitlist(accountId: string): void {
+    this.waiting.delete(accountId);
+    this.store.saveState(accountId, { ...this.store.state(accountId), state: "active", reason: "human_released", changedAt: this.now(), failures: 0, retryAt: undefined });
+    this.runtimes.get(accountId)?.reloadState();
+  }
+
+  isWaiting(accountId: string): boolean {
+    return this.waiting.has(accountId);
   }
 
   get(id: string): PooledAccount | undefined {

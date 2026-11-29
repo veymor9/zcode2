@@ -45,8 +45,8 @@ describe("gateway TUI panels (F-10, T-12)", () => {
     const p = buildAccountsPanel(view);
     expect(p.selectedRow).toBe(1); // "Accounts" title is row 0, first account row 1
     const text = plain(p.lines.map((l) => l.text).join("\n"));
-    expect(text).toContain("work (deadbeef) active · 1/3 · 10 req");
-    expect(text).toContain("home (cafebabe) cooling · 0/3 · 4 req");
+    expect(text).toContain("work (deadbeef) active · 1/3 live · 10 req");
+    expect(text).toContain("home (cafebabe) cooling · 0/3 live · 4 req");
     expect(p.lines[1]!.accountId).toBe("a");
   });
 

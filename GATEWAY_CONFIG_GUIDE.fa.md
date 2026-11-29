@@ -20,6 +20,21 @@
 
 ---
 
+## ۱.۵) اولین اجرا (بدون کانفیگ دستی)
+
+اگر کنار باینری `config.yaml` نباشد، اولین بار که `gateway` را اجرا کنید خودش می‌سازد:
+
+```
+config.yaml            # پیش‌فرض‌ها: 0.0.0.0:601، توکن تصادفی، پروکسی پیش‌فرض
+ssl/                   # fullchain.pem + privkey.pem را اینجا بگذارید → TLS خودکار روشن می‌شود
+sessions/              # هر <name>.json یک اکانت است
+data/                  # استور حساب‌ها
+gateway-errors.log     # خطاها/هشدارها برای عیب‌یابی
+```
+
+توکن Bearer تولیدشده یک‌بار چاپ می‌شود؛ همان را در CCD به‌عنوان کلید بگذارید (یا در
+`config.yaml` → `access.tokens` ببینید). اگر `ssl/` خالی باشد TLS خاموش است.
+
 ## ۲) فایل کانفیگ
 
 بخش `gateway:` را داخل `config.yaml` خودتان بگذارید. حداقلِ کارا:
@@ -66,6 +81,27 @@ gateway:
 
 ---
 
+## ۲.۵) چند حساب، اعتبار و اولویت
+
+```bash
+# افزودن اکانت با نام (لاگین خودکار + ساخت sessions/<name>.json)
+zcode-proxy gateway accounts add ali --priority 5
+
+# یا فقط ثبت نام و بعداً چسباندن اعتبارنامه
+zcode-proxy gateway accounts add reza --no-login
+zcode-proxy gateway accounts import reza /path/to/cred.json
+
+zcode-proxy gateway accounts list              # نام، وضعیت، اعتبار
+zcode-proxy gateway accounts release reza      # بازگرداندن اکانت exhausted به چرخه
+```
+
+- نام فقط `a-z`، `0-9` و `_` (۱ تا ۶۴ کاراکتر).
+- اعتبار هر حساب هر **۳ دقیقه** (یا پس از **۲ میلیون توکن**) از طریق پروکسی رفرش می‌شود.
+- اولویت انتخاب: بیشترین اعتبار باقی‌مانده → در نبود اعتبار، `priority` بالاتر → تقسیم
+  متوازن. سقف ۳ درخواست هم‌زمان همیشه مقدم بر اعتبار است.
+- اکانتی که اعتبارش تمام شود به لیست انتظار می‌رود و فقط با `release` یا برگشت اعتبار
+  دوباره وارد می‌شود.
+
 ## ۳) حساب‌ها (مهم‌ترین قدم عملی)
 
 یک حساب Z.AI کافی است؛ برای چند حساب، هر کدام را جدا لاگین کنید و به استور اضافه کنید:
@@ -102,6 +138,7 @@ bun run src/index.ts gateway accounts list
 ```bash
 # سورس
 bun run src/index.ts gateway config.yaml
+bun run src/index.ts gateway --tui config.yaml   # داشبورد زنده
 
 # باینری (همان چیزی که systemd اجرا می‌کند)
 ZCODE_PROXY_CREDENTIAL_SECRET='...' ./zcode-proxy-linux-x64 gateway /etc/zcode-gateway/config.yaml
@@ -185,6 +222,7 @@ curl -s -X POST http://127.0.0.1:601/v1/messages \
 | `EACCES` روی پورت ۶۰۱ | پورت privileged است؛ از یونیت systemd (CAP_NET_BIND_SERVICE) یا پورت بالاتر استفاده کنید. |
 | حساب `auth_failed` | دوباره لاگین و `gateway accounts import <id> <cred.json>`؛ قفل پاک می‌شود. |
 | تغییر کانفیگ/سرت اعمال نمی‌شود | hot-reload پیاده نشده (G-14)؛ سرویس را ری‌استارت کنید. |
+| داشبورد TUI چیزی نشان نمی‌دهد | `--tui` را صریح بدهید؛ روی TTY خودکار روشن است، `--no-tui` خاموشش می‌کند. |
 | 429 از سمت Z.AI | حساب به‌طور خودکار `cooling` می‌شود و درخواست (قبل از اولین بایت) به حساب دیگر failover می‌شود؛ اگر حساب دیگری نباشد همان 429 به CCD برمی‌گردد. |
 
 ---

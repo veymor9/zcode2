@@ -17,6 +17,10 @@ export interface GatewayView {
   queueLength: number;
   oldestWaitMs: number;
   perAccountCap: number;
+  /** Completed requests across all accounts. */
+  totalRequests?: number;
+  /** Requests in flight across all accounts right now. */
+  totalInFlight?: number;
   accounts: Array<{
     id: string;
     label: string;
@@ -25,6 +29,16 @@ export interface GatewayView {
     requests: number;
     inFlight: number;
     deviceIdShort: string;
+    priority?: number;
+    credit?: {
+      remaining?: number;
+      usedRatio?: number;
+      level?: string;
+      at: number;
+      error?: string;
+      waiting?: boolean;
+      windows: Array<{ type: string; remaining?: number; total?: number; usedRatio?: number; resetAt?: number }>;
+    };
   }>;
   windows: Array<{ window: number; count: number; avgTotalMs: number | null; avgQueueWaitMs: number | null; avgTtfbMs: number | null; errorRate: number | null; cacheHitRatio: number | null }>;
   aliases: Record<string, string>;
@@ -76,14 +90,38 @@ function stateColor(state: string): string {
   }
 }
 
-/** Header: bind addresses, TLS, queue load, default model. */
+function creditText(c: GatewayView["accounts"][number]["credit"]): string {
+  if (!c) return `${SGR.dim}credit —${SGR.reset}`;
+  if (c.error) return `${SGR.red}credit err${SGR.reset}`;
+  const bits: string[] = [];
+  if (c.remaining !== undefined) bits.push(`left ${fmtTokens(c.remaining)}`);
+  else if (c.usedRatio !== undefined) bits.push(`${Math.round(c.usedRatio * 100)}% used`);
+  for (const w of c.windows.slice(0, 2)) {
+    const pct = w.usedRatio !== undefined ? `${Math.round(w.usedRatio * 100)}%` : w.remaining !== undefined ? `${fmtTokens(w.remaining)} left` : "";
+    if (pct) bits.push(`${w.type.replace(/_LIMIT$/, "").toLowerCase()} ${pct}`);
+  }
+  if (c.waiting) bits.push(`${SGR.amber}waiting${SGR.reset}`);
+  return bits.length > 0 ? bits.join(" · ") : `${SGR.dim}credit —${SGR.reset}`;
+}
+
+function fmtTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(0)}k`;
+  return String(Math.round(n));
+}
+
+/** Header: bind addresses, TLS, queue load, totals, default model. */
 export function buildGatewayHeader(v: GatewayView): GatewayPanel {
   const tls = v.tls ? `${SGR.green}TLS${SGR.reset}${v.domain ? ` ${v.domain}` : ""}` : `${SGR.red}plain${SGR.reset}`;
+  const totals =
+    v.totalRequests !== undefined
+      ? ` · ${SGR.cyan}${v.totalRequests}${SGR.reset} done · ${SGR.cyan}${v.totalInFlight ?? 0}${SGR.reset} running`
+      : "";
   return {
     title: "Gateway",
     selectedRow: null,
     lines: [
-      { text: `${SGR.bold}Gateway${SGR.reset} ${v.addresses.join(", ")} · ${tls} · model ${SGR.cyan}${v.defaultModel}${SGR.reset}` },
+      { text: `${SGR.bold}Gateway${SGR.reset} ${v.addresses.join(", ")} · ${tls} · model ${SGR.cyan}${v.defaultModel}${SGR.reset}${totals}` },
       { text: `${SGR.dim}queue${SGR.reset} ${v.queueLength} waiting · oldest ${Math.round(v.oldestWaitMs / 1000)}s · cap/account ${v.perAccountCap}` },
     ],
   };
@@ -99,7 +137,8 @@ export function buildAccountsPanel(v: GatewayView): GatewayPanel {
     if (sel) selectedRow = lines.length;
     const marker = sel ? "▸" : " ";
     const color = stateColor(a.state);
-    const body = `${marker} ${a.label} ${SGR.dim}(${a.deviceIdShort})${SGR.reset} ${color}${a.state}${SGR.reset} · ${a.inFlight}/${v.perAccountCap} · ${a.requests} req`;
+    const prio = a.priority !== undefined && a.priority !== 0 ? ` ${SGR.dim}p${a.priority}${SGR.reset}` : "";
+    const body = `${marker} ${a.label} ${SGR.dim}(${a.deviceIdShort})${SGR.reset}${prio} ${color}${a.state}${SGR.reset} · ${SGR.cyan}${a.inFlight}${SGR.reset}/${v.perAccountCap} live · ${a.requests} req · ${creditText(a.credit)}`;
     lines.push({ text: sel ? `${SGR.sel}${body}${SGR.reset}` : body, accountId: a.id });
   }
   if (v.accounts.length === 0) lines.push({ text: `${SGR.dim}no accounts — press a to add${SGR.reset}` });

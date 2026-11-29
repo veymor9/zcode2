@@ -18,12 +18,14 @@ const CONFIG_KEYS = [
   "scheduler", "perAccountCap", "affinityMaxWaitMs",
   "queue", "maxLength", "timeoutMs", "keepaliveMs", "mode", "priority",
   "accounts", "root", "stats", "windows", "ringSize", "logging", "level",
+  "sessionsDir", "quota", "refreshMs", "refreshAfterTokens", "file",
 ];
 
 const FEATURES = [
   "/v1/messages", "/v1/messages/count_tokens", "/v1/models",
   "SOCKS5", "per-account", "queue", "affinity", "failover",
   "TLS", "CIDR", "status", "alias",
+  "credit", "priority", "waitlist", "first run", "sessions/",
 ];
 
 describe("README.fork.md completeness (T-17)", () => {

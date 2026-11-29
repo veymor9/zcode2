@@ -152,6 +152,40 @@ export function acquireLock(path: string, staleMs = 30_000): () => void {
 // account store
 // ---------------------------------------------------------------------------
 
+/**
+ * Read one session file: the fork's `{ encrypted }` blob (decrypted with the
+ * store seed) or a plain credential object. Throws a short, secret-free reason.
+ */
+/**
+ * Write a session file (`sessions/<name>.json`) in the fork's encrypted
+ * envelope shape — the same format the startup scanner reads. 0600.
+ */
+export async function saveSessionFile(path: string, credential: StoredCredential, seedOverride?: string): Promise<void> {
+  const encrypted = await encryptJson(credential, seedOverride);
+  atomicWriteFile(path, JSON.stringify({ encrypted }, null, 2));
+}
+
+export async function readSessionFile(path: string, seedOverride?: string): Promise<StoredCredential> {
+  const { readFileSync } = await import("node:fs");
+  let raw: Record<string, unknown>;
+  try {
+    raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  } catch {
+    throw new Error("not valid JSON");
+  }
+  if (typeof raw["encrypted"] === "string") {
+    try {
+      return await decryptJson<StoredCredential>(raw["encrypted"], seedOverride);
+    } catch {
+      throw new Error("encrypted blob does not decrypt with this credential secret");
+    }
+  }
+  if (typeof raw["accessToken"] === "string" || typeof raw["jwt"] === "string" || typeof raw["apiKey"] === "string") {
+    return raw as StoredCredential;
+  }
+  throw new Error("no accessToken, jwt or encrypted blob");
+}
+
 export interface AccountStoreOptions {
   /** Store root (ADR-010). */
   root: string;
@@ -165,6 +199,15 @@ export interface CreatedAccount {
   id: string;
   label: string;
   deviceId: string;
+}
+
+/**
+ * A gateway account name: plain lowercase letters, digits and underscores.
+ * It becomes a directory name under the sessions/accounts root, so anything
+ * else is rejected (no dots, dashes, spaces, path separators or unicode).
+ */
+export function validAccountName(label: string): boolean {
+  return /^[a-z0-9_]{1,64}$/.test(label);
 }
 
 export class AccountStore {
@@ -204,8 +247,17 @@ export class AccountStore {
   /**
    * Create an account with a random id (never derived from an email) and a
    * stable device id generated once (ADR-004). The id is 12 hex chars.
+   * `label` must satisfy `validAccountName` and be unique.
    */
-  create(label: string): CreatedAccount {
+  create(label: string, opts: { priority?: number } = {}): CreatedAccount {
+    if (!validAccountName(label)) {
+      throw new Error(
+        `account store: invalid name "${label}" — use lowercase a-z, 0-9 and _ only (1-64 chars)`,
+      );
+    }
+    if (this.list().some((a) => a.label === label)) {
+      throw new Error(`account store: an account named "${label}" already exists`);
+    }
     const id = randomBytes(6).toString("hex");
     if (this.get(id)) throw new Error("account store: id collision");
     const deviceId = uuid();
@@ -221,6 +273,7 @@ export class AccountStore {
       solo: false,
       createdAt: this.now(),
       deviceId,
+      ...(opts.priority !== undefined ? { priority: opts.priority } : {}),
     });
     this.writeIndex(index);
     return { id, label, deviceId };
@@ -264,9 +317,58 @@ export class AccountStore {
     try {
       const encrypted = await encryptJson(credential, this.seedOverride);
       atomicWriteFile(join(dir, "credentials.json"), JSON.stringify({ encrypted }));
+      // Mirror a readable, non-secret session descriptor next to the encrypted
+      // credential so operators can match `sessions/<name>.json` to the store.
+      const entry = this.get(id);
+      if (entry) {
+        atomicWriteFile(join(dir, "session.json"), JSON.stringify({
+          name: entry.label,
+          accountId: id,
+          deviceId: entry.deviceId,
+          provider: credential.provider ?? "zai",
+          updatedAt: this.now(),
+        }, null, 2), 0o600);
+      }
     } finally {
       release();
     }
+  }
+
+  /**
+   * Scan `dir` for `<name>.json` session files and import each as an account
+   * named after the file, skipping names that already exist. The file format
+   * is the fork's credential blob or a plain `{ accessToken | jwt }` object;
+   * a file that carries neither is skipped with a reason, never deleted.
+   * Returns what happened so the caller can log it (no secrets in the report).
+   */
+  async importSessionsDir(dir: string): Promise<{ imported: string[]; skipped: Array<{ file: string; reason: string }> }> {
+    const imported: string[] = [];
+    const skipped: Array<{ file: string; reason: string }> = [];
+    if (!existsSync(dir)) return { imported, skipped };
+    const { readdirSync } = await import("node:fs");
+    for (const name of readdirSync(dir).sort()) {
+      if (!name.endsWith(".json")) continue;
+      const label = name.slice(0, -".json".length);
+      if (!validAccountName(label)) {
+        skipped.push({ file: name, reason: "name must be a-z, 0-9 and _ only" });
+        continue;
+      }
+      if (this.list().some((a) => a.label === label)) {
+        skipped.push({ file: name, reason: "account already exists" });
+        continue;
+      }
+      let credential: StoredCredential;
+      try {
+        credential = await readSessionFile(join(dir, name), this.seedOverride);
+      } catch (err) {
+        skipped.push({ file: name, reason: (err as Error).message });
+        continue;
+      }
+      const created = this.create(label);
+      await this.saveCredential(created.id, credential);
+      imported.push(label);
+    }
+    return { imported, skipped };
   }
 
   async loadCredential(id: string): Promise<StoredCredential | null> {

@@ -47,6 +47,24 @@ export interface GatewayEgressConfig {
   pool: { maxIdle: number; idleMs: number };
 }
 
+export interface GatewayAccountsConfig {
+  /** Account store root (credentials, device ids, state). */
+  root: string;
+  /**
+   * Directory scanned for session files (`*.json`). Files found here are
+   * imported as accounts named after the file (minus `.json`) when no account
+   * with that name exists. Optional; defaults to `<root>/sessions`.
+   */
+  sessionsDir?: string;
+}
+
+export interface GatewayQuotaConfig {
+  /** Scrape interval for per-account credit refresh (ms). Default 180000 (3 min). */
+  refreshMs: number;
+  /** Also refresh when this many tokens were consumed since the last scrape. */
+  refreshAfterTokens: number;
+}
+
 export interface GatewayConfig {
   enabled: boolean;
   server: { bind: string[]; port: number; domain?: string; maxBodyBytes: number };
@@ -55,8 +73,16 @@ export interface GatewayConfig {
   egress?: GatewayEgressConfig;
   models: GatewayModelsConfig;
   scheduler: GatewaySchedulerConfig;
-  accounts: { root: string };
+  accounts: GatewayAccountsConfig;
+  quota?: GatewayQuotaConfig;
+  logging?: GatewayLoggingConfig;
   stats: { windows: number[]; ringSize: number };
+}
+
+export interface GatewayLoggingConfig {
+  level: "error" | "warn" | "info" | "debug";
+  /** Error/warning log file (appended). Default `<cwd>/gateway-errors.log`. */
+  file?: string;
 }
 
 export const DEFAULT_MODEL = "glm-5.3-flash";
@@ -222,6 +248,31 @@ export function parseGatewayConfig(raw: unknown): GatewayConfig {
   if (priority !== "fifo" && priority !== "main-first") fail("scheduler.queue.priority", 'must be "fifo" or "main-first"');
 
   const accountsRaw = isObject(raw.accounts) ? raw.accounts : {};
+  const accountsRoot = accountsRaw.root === undefined ? "./data" : nonEmptyString(accountsRaw.root, "accounts.root");
+  const sessionsDir = accountsRaw.sessionsDir === undefined
+    ? undefined
+    : nonEmptyString(accountsRaw.sessionsDir, "accounts.sessionsDir");
+
+  let quota: GatewayQuotaConfig | undefined;
+  if (raw.quota !== undefined && raw.quota !== null) {
+    if (!isObject(raw.quota)) fail("quota", "must be a mapping");
+    quota = {
+      refreshMs: positiveInt(raw.quota.refreshMs, "quota.refreshMs", 180_000, 10_000),
+      refreshAfterTokens: positiveInt(raw.quota.refreshAfterTokens, "quota.refreshAfterTokens", 2_000_000, 1),
+    };
+  }
+
+  let logging: GatewayLoggingConfig | undefined;
+  if (raw.logging !== undefined && raw.logging !== null) {
+    if (!isObject(raw.logging)) fail("logging", "must be a mapping");
+    const level = raw.logging.level ?? "info";
+    if (level !== "error" && level !== "warn" && level !== "info" && level !== "debug") {
+      fail("logging.level", 'must be "error", "warn", "info" or "debug"');
+    }
+    const file = raw.logging.file === undefined ? undefined : nonEmptyString(raw.logging.file, "logging.file");
+    logging = { level, ...(file ? { file } : {}) };
+  }
+
   const statsRaw = isObject(raw.stats) ? raw.stats : {};
   const windows = statsRaw.windows === undefined ? [50, 100] : statsRaw.windows;
   if (!Array.isArray(windows) || windows.length === 0 || windows.some((w) => typeof w !== "number" || !Number.isInteger(w) || w < 1)) {
@@ -246,7 +297,9 @@ export function parseGatewayConfig(raw: unknown): GatewayConfig {
         priority,
       },
     },
-    accounts: { root: accountsRaw.root === undefined ? "./data" : nonEmptyString(accountsRaw.root, "accounts.root") },
+    accounts: { root: accountsRoot, ...(sessionsDir ? { sessionsDir } : {}) },
+    ...(quota ? { quota } : {}),
+    ...(logging ? { logging } : {}),
     stats: { windows: windows as number[], ringSize: positiveInt(statsRaw.ringSize, "stats.ringSize", 1000, 1) },
   };
 }

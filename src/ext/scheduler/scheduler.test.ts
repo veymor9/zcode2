@@ -244,3 +244,64 @@ describe("failover and idempotency (§6.3, ADR-008)", () => {
     core.finish(first.id, "completed");
   });
 });
+
+describe("credit preference and priority (§6.3 extension)", () => {
+  function makeWith(accounts: AccountSnapshot[]) {
+    const clock = new FakeClock(1_000_000);
+    const core = new SchedulerCore({
+      config: CFG,
+      now: () => clock.now(),
+      accounts: () => accounts,
+    });
+    let n = 0;
+    const admit = (): RequestMeta => {
+      const meta: RequestMeta = { id: `c${++n}`, agentKind: "main" };
+      core.admit(meta);
+      return meta;
+    };
+    return { core, admit };
+  }
+
+  it("picks the account with the most remaining credit", () => {
+    const { core, admit } = makeWith([
+      { id: "a", eligible: true, inflight: 0, creditRemaining: 100 },
+      { id: "b", eligible: true, inflight: 0, creditRemaining: 900 },
+    ]);
+    admit();
+    const [d] = core.dispatch();
+    expect(d!.accountId).toBe("b");
+  });
+
+  it("uses priority when no credit snapshot exists", () => {
+    const { core, admit } = makeWith([
+      { id: "a", eligible: true, inflight: 0, priority: 1 },
+      { id: "b", eligible: true, inflight: 0, priority: 9 },
+    ]);
+    admit();
+    const [d] = core.dispatch();
+    expect(d!.accountId).toBe("b");
+  });
+
+  it("prefers an account with any known credit over one without", () => {
+    const { core, admit } = makeWith([
+      { id: "a", eligible: true, inflight: 0, priority: 100 },
+      { id: "b", eligible: true, inflight: 0, creditUsedRatio: 0.2 },
+    ]);
+    admit();
+    const [d] = core.dispatch();
+    expect(d!.accountId).toBe("b");
+  });
+
+  it("still balances within the same credit tier", () => {
+    const { core, admit } = makeWith([
+      { id: "a", eligible: true, inflight: 0, creditRemaining: 500 },
+      { id: "b", eligible: true, inflight: 0, creditRemaining: 500 },
+      { id: "c", eligible: true, inflight: 0, creditRemaining: 500 },
+    ]);
+    for (let i = 0; i < 6; i++) admit();
+    const decisions = core.dispatch();
+    const per = new Map<string, number>();
+    for (const d of decisions) per.set(d.accountId, (per.get(d.accountId) ?? 0) + 1);
+    expect([...per.values()].sort()).toEqual([2, 2, 2]);
+  });
+});

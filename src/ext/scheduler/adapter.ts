@@ -150,11 +150,21 @@ export class SchedulerAdapter {
   }
 
   private snapshot() {
-    return this.opts.pool.refresh().map((a) => ({
-      id: a.identity.accountId,
-      eligible: a.enabled && a.runtime.eligible().eligible,
-      inflight: 0, // the core's internal map counts slots
-    }));
+    return this.opts.pool.refresh().map((a) => {
+      const c = a.credit;
+      return {
+        id: a.identity.accountId,
+        eligible: a.enabled && a.runtime.eligible().eligible,
+        inflight: 0, // the core's internal map counts slots
+        priority: a.priority,
+        ...(c && c.error === undefined
+          ? {
+              ...(c.remaining !== undefined ? { creditRemaining: c.remaining } : {}),
+              ...(c.usedRatio !== undefined ? { creditUsedRatio: c.usedRatio } : {}),
+            }
+          : {}),
+      };
+    });
   }
 
   /** Handle one request end to end. Resolves with the upstream response. */

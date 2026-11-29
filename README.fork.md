@@ -62,6 +62,20 @@ status endpoint.
 - A Z.AI account (coding-plan) logged in through the fork's flow.
 - A no-auth SOCKS5 proxy reachable from the gateway host.
 
+## First run (zero-config bootstrap)
+
+The binary creates a working deployment on its first `gateway` start when no
+`config.yaml` exists next to it: the config itself, `ssl/`, `sessions/`, `data/` and
+`gateway-errors.log`. The generated config listens on **0.0.0.0:601**, uses the default
+SOCKS5 egress, and carries a **freshly generated bearer token** (printed once). Drop
+`ssl/fullchain.pem` + `ssl/privkey.pem` into `ssl/` and TLS turns on automatically; drop
+one `sessions/<name>.json` per account into `sessions/` and each is imported at startup.
+
+```bash
+./zcode-proxy-linux-x64 gateway            # first run: bootstraps, then serves
+./zcode-proxy-linux-x64 gateway --tui      # same, with the live dashboard
+```
+
 ## Configuration
 
 The gateway reads a new `gateway:` section from the same `config.yaml` the fork uses.
@@ -100,10 +114,24 @@ gateway:
     perAccountCap: 3
     affinityMaxWaitMs: 3000
     queue: { maxLength: 200, timeoutMs: 300000, keepaliveMs: 5000, mode: k1, priority: fifo }
-  accounts: { root: ./data }   # account store root (see Storage)
+  accounts:
+    root: ./data             # account store root (see Storage)
+    sessionsDir: ./sessions  # scanned at startup: <name>.json -> account <name>
+  quota:
+    refreshMs: 180000        # refresh each account's credit every 3 minutes
+    refreshAfterTokens: 2000000   # ...or sooner after 2M consumed tokens
   stats: { windows: [50, 100], ringSize: 1000 }
-  logging: { level: info }     # reserved
+  logging:
+    level: info
+    file: ./gateway-errors.log   # warnings/errors appended for post-mortems
 ```
+
+**TLS auto-detect**: when `ssl/fullchain.pem` and `ssl/privkey.pem` sit next to the
+config and no explicit `tls:` block is present, TLS is enabled for `server.domain`.
+
+**First run**: with no `config.yaml` next to the binary, the gateway creates the config,
+`ssl/`, `sessions/`, `data/` and `gateway-errors.log` with defaults and prints a generated
+bearer token. An existing config is never overwritten.
 
 Hot reload: **not implemented yet** (ADR-006 design; tracked as G-14 in `docs/GAPS.md`).
 The gateway reads the config at start and applies it to every request; change a key and
@@ -157,15 +185,39 @@ binary built with `bun run build:linux-x64` takes the same subcommand:
 `deploy/zcode-gateway.service` (it grants `CAP_NET_BIND_SERVICE` so port 601 works as the
 unprivileged `gateway` user).
 
+## Credit, priority and the exhaustion waitlist
+
+Every account's coding-plan credit is scraped through the SOCKS5 egress (the same monitor
+endpoint the official usage panel uses): on a **3-minute timer** and again once
+**2M tokens** have been consumed since the last scrape (`gateway.quota`).
+
+- **Dispatch preference** is credit-aware: the account with the most remaining credit wins;
+  when credit is unknown the account's **priority** (set at add time with `--priority N`,
+  higher wins) decides; ties fall back to balanced fill. Saturation (the per-account cap)
+  always wins over credit — a full account is never picked.
+- **Exhaustion**: an account whose credit is gone is parked on the **waitlist** (state
+  `exhausted`, out of rotation). It returns automatically when a later scrape shows credit
+  again, or when a human confirms with `gateway accounts release <name>`.
+- The dashboard and `GET /gateway/status` show, per account: credit remaining / used share
+  per window, plan level, live in-flight requests, total requests and waitlist state; plus
+  queue depth, total requests and total in-flight across the gateway.
+
+## Account names
+
+`gateway accounts add <name>` accepts **lowercase a-z, 0-9 and underscore only** (1-64
+chars). The name is the account label and its `sessions/<name>.json` file name; it is what
+the dashboard shows.
+
 ## Statistics and status
 
+- **Live dashboard**: `gateway --tui` renders the accounts panel (credit, live concurrency,
+  totals, priority, waitlist), the 50/100 stats windows, aliases and recent requests; `r`
+  refreshes credit, `q` quits. On a TTY it starts automatically; `--no-tui` forces it off.
 - Headless / systemd: `GET /gateway/status` on **loopback only**, with `x-gateway-token` (or
   the configured `access.tokens[0]`) when a token is set. It returns the same view-model the
-  TUI panels render (no secrets).
-- The TUI panel renderer (`src/ext/tui/panels.ts`) and its `src/tui/frame.ts` hook exist and
-  are tested; wiring the live stats feed into the running TUI and the account hot-keys is
-  still on the backlog (`docs/GAPS.md` G8-6), so today the status endpoint is the supported
-  live view.
+  dashboard renders (no secrets).
+- `add`/`import` also work from a headless shell; `release` returns a parked account to
+  rotation without a restart.
 
 ## Security and privacy
 

@@ -61,6 +61,16 @@ export class AccountRuntime {
     return { ...this.state };
   }
 
+  /**
+   * Re-read the persisted state after an out-of-band change (waitlist park or
+   * release done through the store). The runtime otherwise caches state in
+   * memory for the life of the process.
+   */
+  reloadState(): void {
+    this.state = this.store.state(this.id);
+    this.coolingAttempts = 0;
+  }
+
   private persist(): void {
     this.store.saveState(this.id, this.state);
   }

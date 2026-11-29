@@ -80,8 +80,9 @@ describe("gateway accounts CLI", () => {
     const cfgPath = writeConfig(dir, 1);
     const { runGatewayCli } = await import("./gateway-cli.js");
 
-    const added = await capture(() => runGatewayCli(["accounts", "add", "second", cfgPath]));
-    const id = /created account ([a-f0-9]{8,32})/.exec(added)?.[1];
+    const added = await capture(() => runGatewayCli(["accounts", "add", "second", "--no-login", cfgPath]));
+    expect(added).toContain('created account "second"');
+    const id = /id ([a-f0-9]{8,32})/.exec(added)?.[1];
     expect(id).toBeTruthy();
 
     // A plain credential file (what an operator copies after the fork's login).

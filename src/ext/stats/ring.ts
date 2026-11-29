@@ -8,6 +8,8 @@
 
 export interface RequestRecord {
   requestId: string;
+  /** When the record was pushed (epoch ms); the dashboard shows local time. */
+  at?: number;
   accountId?: string;
   /** Model the client asked for and the model actually used. */
   requestedModel?: string;
@@ -55,7 +57,7 @@ export class StatsRing {
   }
 
   push(record: RequestRecord): void {
-    this.records.push(record);
+    this.records.push({ ...record, at: record.at ?? Date.now() });
     if (this.records.length > this.ringSize) this.records.splice(0, this.records.length - this.ringSize);
   }
 

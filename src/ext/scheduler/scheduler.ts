@@ -49,6 +49,12 @@ export interface AccountSnapshot {
   eligible: boolean;
   /** In-flight requests currently held (from the adapter, not guessed). */
   inflight: number;
+  /** Credit remaining when a snapshot exists (drives the credit preference). */
+  creditRemaining?: number;
+  /** 0..1 used share when only a ratio is known (lower is better). */
+  creditUsedRatio?: number;
+  /** Operator preference when credit is unknown (higher wins). */
+  priority?: number;
 }
 
 export interface ChainRecord {
@@ -250,8 +256,23 @@ export class SchedulerCore {
       }
     }
 
-    // Balanced fill: fewest in-flight, then lowest recent load, then id order.
+    // Balanced fill, with a credit preference tier on top:
+    //   1. an account with known credit and more remaining (or a lower used
+    //      share) is preferred over one without a snapshot;
+    //   2. accounts without credit fall back to their configured priority
+    //      (higher wins) — the operator's choice at login time;
+    //   3. within a tier, fewest in-flight, then id order (balanced fill).
+    // A saturated account is never picked: `free` already filtered by cap.
+    const creditTier = (a: AccountSnapshot): [number, number] => {
+      if (a.creditRemaining !== undefined) return [2, a.creditRemaining];
+      if (a.creditUsedRatio !== undefined) return [2, -a.creditUsedRatio];
+      return [1, a.priority ?? 0];
+    };
     free.sort((a, b) => {
+      const ta = creditTier(a);
+      const tb = creditTier(b);
+      if (ta[0] !== tb[0]) return tb[0] - ta[0];
+      if (ta[1] !== tb[1]) return tb[1] - ta[1];
       const ca = counts.get(a.id) ?? 0;
       const cb = counts.get(b.id) ?? 0;
       if (ca !== cb) return ca - cb;

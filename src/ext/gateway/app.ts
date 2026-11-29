@@ -18,12 +18,18 @@ import { SchedulerAdapter } from "../scheduler/adapter.js";
 import type { AccountPool } from "../accounts/pool.js";
 import { StatsRing } from "../stats/ring.js";
 import { buildStatus } from "../stats/status.js";
+import { scrapeCredits, QuotaRefresher, type CreditSnapshot } from "../accounts/credit.js";
+import { getProvider } from "../../provider/providers.js";
 import { classify } from "./classify.js";
 
 export interface GatewayApp {
   listener: GatewayListener;
   dialer: Dialer;
   stats: StatsRing;
+  /** Current gateway view-model (status endpoint + TUI panels share it). */
+  status(): ReturnType<typeof buildStatus>;
+  /** Refresh every account's credit now (manual / TUI `r`). */
+  refreshCredits(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -136,6 +142,61 @@ export async function startGatewayApp(opts: GatewayAppOptions): Promise<GatewayA
     });
   }
 
+  // Per-account in-flight counts for the status/TUI (F-10).
+  const inFlight = new Map<string, number>();
+  const bumpInFlight = (accountId: string | undefined, delta: number): void => {
+    if (!accountId) return;
+    const next = Math.max(0, (inFlight.get(accountId) ?? 0) + delta);
+    if (next === 0) inFlight.delete(accountId);
+    else inFlight.set(accountId, next);
+  };
+
+  // Credit refresher: timer (default 3 min) plus a token threshold.
+  const quotaCfg = config.quota ?? { refreshMs: 180_000, refreshAfterTokens: 2_000_000 };
+  const refresher =
+    opts.pool
+      ? new QuotaRefresher({
+          refreshMs: quotaCfg.refreshMs,
+          refreshAfterTokens: quotaCfg.refreshAfterTokens,
+          refreshAll: async () => {
+            await refreshCredits();
+          },
+        })
+      : null;
+
+  async function refreshCredits(): Promise<void> {
+    const pool = opts.pool;
+    if (!pool) return;
+    await Promise.all(
+      pool.refresh().map(async (a) => {
+        let cred;
+        try {
+          cred = await a.runtime.getCredential();
+        } catch {
+          return; // no credential yet: nothing to scrape
+        }
+        let origin: string;
+        try {
+          origin = new URL(getProvider(cred.provider === "zai_cn" ? "zai_cn" : "zai").anthropicBaseURL).origin;
+        } catch {
+          return;
+        }
+        const snap: CreditSnapshot = await scrapeCredits(cred, {
+          originFor: () => origin,
+          fetchJson: async (url, headers) => {
+            const res = await dialer.fetch(url, { method: "GET", headers });
+            const text = await new Response(res.body).text();
+            let body: unknown = null;
+            try { body = JSON.parse(text); } catch { /* non-JSON */ }
+            return { status: res.status, body };
+          },
+        });
+        pool.setCredit(a.identity.accountId, snap);
+        if (!snap.error && snap.exhausted) pool.parkExhausted(a.identity.accountId);
+      }),
+    );
+  }
+
   const listener = await startGateway({
     config,
     aliases,
@@ -148,7 +209,33 @@ export async function startGatewayApp(opts: GatewayAppOptions): Promise<GatewayA
             headers: req.headers,
             signal: req.signal,
           });
-          return { status: result.status, headers: result.headers, body: result.body };
+          // In-flight follows the response stream, not the dispatch: the
+          // adapter records completion at header time, which is before the
+          // client has consumed anything.
+          bumpInFlight(result.accountId, 1);
+          let released = false;
+          const release = (): void => {
+            if (released) return;
+            released = true;
+            bumpInFlight(result.accountId, -1);
+          };
+          // A reader-level guard releases on normal end AND on cancel, since
+          // TransformStream has no cancel hook.
+          const reader = result.body.getReader();
+          const body = new ReadableStream<Uint8Array>({
+            async pull(c) {
+              try {
+                const { done, value } = await reader.read();
+                if (done) { release(); c.close(); return; }
+                c.enqueue(value);
+              } catch (e) { release(); c.error(e); }
+            },
+            cancel(reason) { release(); return reader.cancel(reason); },
+          });
+          // ~4 chars/token trips the token-threshold refresh at roughly the
+          // right time; the timer is the authoritative cadence.
+          refresher?.noteTokens(Math.ceil(req.body.length / 4));
+          return { status: result.status, headers: result.headers, body };
         }
         // Single-credential mode (no pool): direct forwarder.
         const forwarder = createForwarder({
@@ -196,27 +283,36 @@ export async function startGatewayApp(opts: GatewayAppOptions): Promise<GatewayA
             if (opts.statusToken && token !== opts.statusToken) {
               return { status: 401, body: { type: "error", error: { type: "authentication_error", message: "bad or missing x-gateway-token" }, request_id: "req_gateway_status" } };
             }
-            return {
-              status: 200,
-              body: buildStatus({
-                config,
-                ...(opts.pool ? { pool: opts.pool } : {}),
-                stats: statsRing,
-                listener: { addresses: listener.addresses, port: listener.port },
-                startedAt,
-                queue: { queueLength: adapter?.queueLength() ?? 0, oldestWaitMs: adapter?.oldestWaitMs() ?? 0 },
-              }),
-            };
+            return { status: 200, body: buildStatusNow() };
           },
         }
       : {}),
   });
 
+  refresher?.start();
+
+  const buildStatusNow = () =>
+    buildStatus({
+      config,
+      ...(opts.pool ? { pool: opts.pool } : {}),
+      stats: statsRing,
+      listener: { addresses: listener.addresses, port: listener.port },
+      startedAt,
+      queue: { queueLength: adapter?.queueLength() ?? 0, oldestWaitMs: adapter?.oldestWaitMs() ?? 0 },
+      inFlight,
+      ...(opts.pool
+        ? { waiting: new Set(opts.pool.refresh().filter((a) => opts.pool!.isWaiting(a.identity.accountId)).map((a) => a.identity.accountId)) }
+        : {}),
+    });
+
   return {
     listener,
     dialer,
     stats: statsRing,
+    status: buildStatusNow,
+    refreshCredits,
     close: async () => {
+      refresher?.stop();
       dialer.close();
       await listener.close();
     },

@@ -9,12 +9,15 @@
 import { loadConfig } from "../../config/loader.js";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseGatewayConfig } from "../config/gateway-config.js";
-import { AccountStore, decryptJson } from "../accounts/store.js";
+import { AccountStore, decryptJson, validAccountName } from "../accounts/store.js";
+import { oauthLogin } from "../accounts/login.js";
 import { AccountPool } from "../accounts/pool.js";
 import { startGatewayApp } from "../gateway/app.js";
 import { getProvider } from "../../provider/providers.js";
+import { bootstrapFirstRun } from "../bootstrap/first-run.js";
+import type { GatewayDashboard } from "../tui/dashboard.js";
 
 export interface GatewayCliResult {
   close(): Promise<void>;
@@ -24,18 +27,22 @@ export interface GatewayCliResult {
  * Boot the gateway from a config path. Exposed for tests; `runGatewayCli` is
  * the process-level wrapper.
  */
-export async function startFromConfig(configPath: string, opts: { readyFile?: string } = {}): Promise<GatewayCliResult> {
+export async function startFromConfig(configPath: string, opts: { readyFile?: string; tui?: boolean } = {}): Promise<GatewayCliResult> {
   const cfg = loadConfig(configPath);
   // The gateway section lives beside the fork's config; load the raw YAML node.
   const raw = await readGatewaySection(configPath);
-  const gw = parseGatewayConfig(raw);
+  const gw = applyAutoTls(resolvePaths(parseGatewayConfig(raw), configPath), configPath);
   if (!gw.enabled) {
     throw new Error(`no enabled gateway: section in ${configPath} (see config.example.gateway.yaml)`);
   }
-  const root = gw.accounts.root.startsWith("~")
-    ? join(homedir(), gw.accounts.root.slice(1))
-    : gw.accounts.root;
+  const root = expandHome(gw.accounts.root);
   const store = new AccountStore({ root });
+  // Sessions directory: every `<name>.json` becomes an account named `<name>`.
+  if (gw.accounts.sessionsDir) {
+    const res = await store.importSessionsDir(expandHome(gw.accounts.sessionsDir));
+    for (const name of res.imported) console.log(`[gateway] imported session account "${name}"`);
+    for (const sk of res.skipped) console.log(`[gateway] session file ${sk.file} skipped: ${sk.reason}`);
+  }
   if (store.list().length === 0) {
     // Import the fork's single-account store non-destructively if present.
     const legacy = join(homedir(), ".zcode-proxy", "credentials.json");
@@ -64,13 +71,27 @@ export async function startFromConfig(configPath: string, opts: { readyFile?: st
   if (!opts.readyFile) {
     // Only the real process wires signals; tests use the direct closer (below).
     const shutdown = async (): Promise<void> => {
+      dashboard?.stop();
       await app.close();
       process.exit(0);
     };
     process.on("SIGINT", shutdown);
     process.on("SIGTERM", shutdown);
   }
-  return { close: () => app.close() };
+  // Live dashboard over the same view-model (skip it in the ready-file mode
+  // tests use, which has no terminal).
+  let dashboard: GatewayDashboard | null = null;
+  if (opts.tui && !opts.readyFile) {
+    const { GatewayDashboard } = await import("../tui/dashboard.js");
+    dashboard = new GatewayDashboard({
+      status: () => app.status(),
+      recent: (n) => app.stats.recent(n),
+      refreshCredits: () => app.refreshCredits(),
+      ...(opts.readyFile ? {} : { onQuit: () => { void app.close().then(() => process.exit(0)); } }),
+    });
+    dashboard.start();
+  }
+  return { close: async () => { dashboard?.stop(); await app.close(); } };
 }
 
 async function readGatewaySection(configPath: string): Promise<unknown> {
@@ -80,21 +101,62 @@ async function readGatewaySection(configPath: string): Promise<unknown> {
   return doc?.["gateway"];
 }
 
+function expandHome(p: string): string {
+  return p.startsWith("~") ? join(homedir(), p.slice(1)) : p;
+}
+
+/**
+ * Resolve relative `accounts.root`, `accounts.sessionsDir` and `logging.file`
+ * against the *config file's directory*, not the process cwd — a service must
+ * find the same folders no matter where it was started from.
+ */
+function resolvePaths(gw: ReturnType<typeof parseGatewayConfig>, configPath: string): ReturnType<typeof parseGatewayConfig> {
+  const base = dirname(resolve(configPath));
+  const rel = (p: string): string => (p.startsWith("~") || p.startsWith("/") ? p : join(base, p));
+  return {
+    ...gw,
+    accounts: {
+      root: rel(gw.accounts.root),
+      ...(gw.accounts.sessionsDir ? { sessionsDir: rel(gw.accounts.sessionsDir) } : {}),
+    },
+    ...(gw.logging ? { logging: { ...gw.logging, ...(gw.logging.file ? { file: rel(gw.logging.file) } : {}) } } : {}),
+  };
+}
+
+/**
+ * TLS auto-detect: when `ssl/fullchain.pem` and `ssl/privkey.pem` sit next to
+ * the config and no explicit `tls:` block exists, turn TLS on for that domain.
+ */
+export function applyAutoTls(gw: ReturnType<typeof parseGatewayConfig>, configPath: string): ReturnType<typeof parseGatewayConfig> {
+  if (gw.tls) return gw;
+  const base = dirname(resolve(configPath));
+  const cert = join(base, "ssl", "fullchain.pem");
+  const key = join(base, "ssl", "privkey.pem");
+  if (!existsSync(cert) || !existsSync(key)) return gw;
+  return { ...gw, tls: { certFile: cert, keyFile: key, minVersion: "1.2", reloadOnChange: true } };
+}
+
 const ACCOUNTS_USAGE = `usage:
   zcode-proxy gateway accounts list [config.yaml]
-  zcode-proxy gateway accounts add <label> [config.yaml]
-  zcode-proxy gateway accounts import <id|label> <credentials.json> [config.yaml]
-  zcode-proxy gateway accounts enable|disable <id> [config.yaml]
-  zcode-proxy gateway accounts remove <id> [config.yaml]
+  zcode-proxy gateway accounts add <name> [--priority N] [--no-login] [config.yaml]
+  zcode-proxy gateway accounts import <name|id> <credentials.json> [config.yaml]
+  zcode-proxy gateway accounts release <name|id> [config.yaml]
+  zcode-proxy gateway accounts enable|disable <name|id> [config.yaml]
+  zcode-proxy gateway accounts remove <name|id> [config.yaml]
 
-The store root comes from gateway.accounts.root in the config (default ./data).
-The fork's single-account store (~/.zcode-proxy/credentials.json) is imported
-automatically on the first gateway start; use \`import\` to attach any other
-blob (produced by the fork's own login flow) to an account created with \`add\`.`;
+<name> is lowercase a-z, 0-9 and _ only (1-64 chars). \`add\` performs the
+Z.AI login, writes sessions/<name>.json (the session file the gateway scans
+at startup), and registers the account under that name.
 
-function accountsRoot(gw: ReturnType<typeof parseGatewayConfig>): string {
-  const root = gw.accounts.root.startsWith("~") ? join(homedir(), gw.accounts.root.slice(1)) : gw.accounts.root;
-  return root;
+The store root comes from gateway.accounts.root (default ./data); session
+files live in gateway.accounts.sessionsDir (default ./sessions).
+\`release\` returns an account parked on the exhaustion waitlist to rotation
+(the same effect as a human confirming it in the TUI).`;
+
+function sessionsDir(gw: ReturnType<typeof parseGatewayConfig>, configPath: string): string {
+  const base = dirname(resolve(configPath));
+  const p = gw.accounts.sessionsDir ?? join(gw.accounts.root, "..", "sessions");
+  return p.startsWith("~") || p.startsWith("/") ? p : join(base, p);
 }
 
 /**
@@ -129,8 +191,8 @@ async function runAccountsCli(args: string[]): Promise<void> {
     ? positional.pop()!
     : process.env.ZCODE_PROXY_CONFIG ?? "config.yaml";
   const raw = await readGatewaySection(configPath);
-  const gw = parseGatewayConfig(raw);
-  const store = new AccountStore({ root: accountsRoot(gw) });
+  const gw = resolvePaths(parseGatewayConfig(raw), configPath);
+  const store = new AccountStore({ root: gw.accounts.root });
 
   switch (sub) {
     case "list": {
@@ -146,16 +208,49 @@ async function runAccountsCli(args: string[]): Promise<void> {
       return;
     }
     case "add": {
-      const label = positional[0];
-      if (!label) throw new Error("add needs a label");
-      const created = store.create(label);
-      console.log(`created account ${created.id} (${created.label}); no credential yet`);
-      console.log(`set one with: zcode-proxy gateway accounts import ${created.id} <credentials.json>`);
+      const name = positional[0];
+      if (!name) throw new Error("add needs a name");
+      if (!validAccountName(name)) throw new Error(`invalid name "${name}" — use lowercase a-z, 0-9 and _ only (1-64 chars)`);
+      if (store.list().some((a) => a.label === name)) throw new Error(`an account named "${name}" already exists`);
+      const prioIdx = args.indexOf("--priority");
+      const priority = prioIdx >= 0 ? Number(args[prioIdx + 1]) : undefined;
+      if (prioIdx >= 0 && (!Number.isFinite(priority) || priority === undefined)) throw new Error("--priority needs a number");
+      const noLogin = args.includes("--no-login");
+      if (noLogin) {
+        // Register the name now and attach a credential later with `import`.
+        const created = store.create(name, priority !== undefined ? { priority } : {});
+        console.log(`created account "${name}" (id ${created.id}); no credential yet`);
+        console.log(`attach one with: zcode-proxy gateway accounts import ${name} <credentials.json>`);
+        return;
+      }
+      // Log in first so a failed login leaves no half-created account.
+      console.log(`Logging in for account "${name}"…`);
+      const provider = (process.env.ZCODE_GATEWAY_PROVIDER === "zai_cn" ? "zai_cn" : "zai") as "zai" | "zai_cn";
+      const credential = await oauthLogin(provider);
+      const created = store.create(name, priority !== undefined ? { priority } : {});
+      await store.saveCredential(created.id, credential);
+      // The session file the startup scanner reads (contains the encrypted blob only).
+      const dir = sessionsDir(gw, configPath);
+      const { mkdirSync } = await import("node:fs");
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const { saveSessionFile } = await import("../accounts/store.js");
+      await saveSessionFile(join(dir, `${name}.json`), credential);
+      console.log(`created account "${name}" (id ${created.id})`);
+      console.log(`session file: ${join(dir, `${name}.json`)}`);
+      return;
+    }
+    case "release": {
+      const idOrLabel = positional[0];
+      if (!idOrLabel) throw new Error("release needs a name or id");
+      const target = store.list().find((a) => a.id === idOrLabel) ?? store.list().find((a) => a.label === idOrLabel);
+      if (!target) throw new Error(`no account with id or name "${idOrLabel}"`);
+      store.saveState(target.id, { ...store.state(target.id), state: "active", reason: "human_released", changedAt: Date.now(), failures: 0, retryAt: undefined });
+      console.log(`${target.label} released back into rotation`);
       return;
     }
     case "import": {
       const [idOrLabel, blob] = positional;
-      if (!idOrLabel || !blob) throw new Error("import needs <id|label> <credentials.json>");
+      if (!idOrLabel || !blob) throw new Error("import needs <name|id> <credentials.json>");
       const target = store.list().find((a) => a.id === idOrLabel) ?? store.list().find((a) => a.label === idOrLabel);
       if (!target) throw new Error(`no account with id or label "${idOrLabel}" (see list, or \`add\` first)`);
       const credential = await readCredentialBlob(blob);
@@ -201,11 +296,56 @@ export async function runGatewayCli(args: string[]): Promise<void> {
     }
     return;
   }
-  const configPath = args.find((a) => !a.startsWith("--")) ?? process.env.ZCODE_PROXY_CONFIG ?? "config.yaml";
+  let configPath = args.find((a) => !a.startsWith("--")) ?? process.env.ZCODE_PROXY_CONFIG;
+
+  // First run: no config -> create the working layout next to the binary
+  // (config.yaml, ssl/, sessions/, data/, gateway-errors.log) with defaults.
+  if (!configPath && !existsSync("config.yaml")) {
+    const boot = bootstrapFirstRun();
+    configPath = boot.configPath;
+    console.log(`[gateway] first run: created ${boot.configPath}`);
+    console.log(`[gateway] folders: ssl/ sessions/ data/ next to ${boot.configPath}`);
+    if (boot.token) {
+      console.log(`[gateway] default bearer token (Authorization: Bearer):`);
+      console.log(`  ${boot.token}`);
+      console.log(`[gateway] add ssl/fullchain.pem + ssl/privkey.pem and drop one sessions/<name>.json per account`);
+    }
+  }
+  configPath ??= "config.yaml";
+  // Error/warning log next to the binary (best effort, never fatal).
+  installErrorLog(resolve(dirname(configPath), "gateway-errors.log"));
+  const withTui = args.includes("--tui") || (!args.includes("--no-tui") && Boolean(process.stdout.isTTY));
   try {
-    await startFromConfig(configPath);
+    await startFromConfig(configPath, { tui: withTui });
   } catch (err) {
-    process.stderr.write(`zcode-proxy gateway: ${(err as Error).message}\n`);
+    const msg = (err as Error).message;
+    process.stderr.write(`zcode-proxy gateway: ${msg}\n`);
+    // Also record it in the operator log: a service that dies at startup must
+    // leave evidence for a fix (the whole point of the file).
+    try {
+      const { appendFileSync } = await import("node:fs");
+      appendFileSync(resolve(dirname(configPath), "gateway-errors.log"), `${new Date().toISOString()} ERROR startup: ${msg}\n`);
+    } catch { /* read-only fs */ }
     process.exit(1);
   }
+}
+
+/**
+ * Append warnings/errors to `file` so a crash after a restart leaves evidence.
+ * Only console.warn/error are mirrored; secrets never reach them (R-07).
+ */
+export function installErrorLog(file: string): void {
+  const { appendFileSync } = require("node:fs") as typeof import("node:fs");
+  const line = (level: string, args: unknown[]): string =>
+    `${new Date().toISOString()} ${level} ${args.map((a) => (a instanceof Error ? a.stack ?? a.message : typeof a === "string" ? a : String(a))).join(" ")}\n`;
+  const warn = console.warn.bind(console);
+  const error = console.error.bind(console);
+  console.warn = (...a: unknown[]): void => {
+    warn(...a);
+    try { appendFileSync(file, line("WARN", a)); } catch { /* read-only fs */ }
+  };
+  console.error = (...a: unknown[]): void => {
+    error(...a);
+    try { appendFileSync(file, line("ERROR", a)); } catch { /* read-only fs */ }
+  };
 }
